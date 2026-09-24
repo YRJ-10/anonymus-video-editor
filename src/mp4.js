@@ -638,28 +638,61 @@ function removeMoovMetadataBoxes(filePath) {
   if (!moov) throw new Error("Cannot normalize MP4 without a moov box");
   if (moov.headerSize !== 8) throw new Error("64-bit moov boxes are not supported");
 
-  const directChildren = parseBoxes(
+  const allMoovBoxes = parseBoxes(
     buffer,
     moov.payloadOffset,
     moov.offset + moov.size,
     "moov",
-  ).filter((box) => box.path.split(".").length === 2);
-  const removable = directChildren.filter((box) => box.type === "udta");
+    moov.offset,
+    "moov"
+  );
+
+  const FORBIDDEN_BOXES = new Set(["udta", "uuid", "meta", "ilst", "keys"]);
+  const removable = [];
+
+  for (const box of allMoovBoxes) {
+    if (FORBIDDEN_BOXES.has(box.type)) {
+      const pathTypes = box.path.split(".");
+      const firstForbiddenIndex = pathTypes.findIndex((t) => FORBIDDEN_BOXES.has(t));
+      if (firstForbiddenIndex === pathTypes.length - 1) {
+        removable.push(box);
+      }
+    }
+  }
+
   if (removable.length === 0) return;
+
+  const sizeAdjustments = new Map();
+  for (const box of removable) {
+    for (const ancestor of [moov, ...allMoovBoxes]) {
+      if (
+        ancestor.offset <= box.offset &&
+        (ancestor.offset + ancestor.size) >= (box.offset + box.size) &&
+        ancestor.offset !== box.offset
+      ) {
+        if (ancestor.headerSize !== 8) throw new Error("64-bit nested boxes are not supported");
+        sizeAdjustments.set(
+          ancestor.offset,
+          (sizeAdjustments.get(ancestor.offset) || 0) + box.size
+        );
+      }
+    }
+  }
+
+  for (const [ancestorOffset, removedBytes] of sizeAdjustments.entries()) {
+    const originalSize = buffer.readUInt32BE(ancestorOffset);
+    buffer.writeUInt32BE(originalSize - removedBytes, ancestorOffset);
+  }
 
   const chunks = [];
   let cursor = 0;
-  let removedBytes = 0;
   for (const box of removable.sort((a, b) => a.offset - b.offset)) {
     chunks.push(buffer.subarray(cursor, box.offset));
     cursor = box.offset + box.size;
-    removedBytes += box.size;
   }
   chunks.push(buffer.subarray(cursor));
 
-  const normalized = Buffer.concat(chunks);
-  normalized.writeUInt32BE(moov.size - removedBytes, moov.offset);
-  fs.writeFileSync(filePath, normalized);
+  fs.writeFileSync(filePath, Buffer.concat(chunks));
 }
 
 module.exports = {
