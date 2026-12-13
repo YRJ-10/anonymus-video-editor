@@ -23,20 +23,25 @@ const elements = {
   exportQuality: document.querySelector("#export-quality"),
   exportVerification: document.querySelector("#export-verification"),
   exportActions: document.querySelector("#export-actions"),
+  exportRunningActions: document.querySelector("#export-running-actions"),
   startExport: document.querySelector("#start-export"),
   cancelExport: document.querySelector("#cancel-export"),
+  abortExport: document.querySelector("#abort-export"),
   exportResultActions: document.querySelector("#export-result-actions"),
   showExportFolder: document.querySelector("#show-export-folder"),
   openExportFile: document.querySelector("#open-export-file"),
   closeExport: document.querySelector("#close-export"),
   canvasLandscape: document.querySelector("#canvas-landscape"),
   canvasPortrait: document.querySelector("#canvas-portrait"),
+  res1080: document.querySelector("#res-1080"),
+  res1440: document.querySelector("#res-1440"),
   fps30: document.querySelector("#fps-30"),
   fps60: document.querySelector("#fps-60"),
   transformFit: document.querySelector("#transform-fit"),
   transformFill: document.querySelector("#transform-fill"),
   transformCrop: document.querySelector("#transform-crop"),
   transformColor: document.querySelector("#transform-color"),
+  clipFx: document.querySelector("#clip-fx"),
   transformReset: document.querySelector("#transform-reset"),
   transformBox: document.querySelector("#transform-box"),
   cropDialog: document.querySelector("#crop-dialog"),
@@ -61,6 +66,22 @@ const elements = {
   closeColorDialog: document.querySelector("#close-color-dialog"),
   cancelColor: document.querySelector("#cancel-color"),
   resetColor: document.querySelector("#reset-color"),
+  fxDialog: document.querySelector("#fx-dialog"),
+  fxForm: document.querySelector("#fx-form"),
+  fxSpeedRow: document.querySelector("#fx-speed-row"),
+  fxSpeed: document.querySelector("#fx-speed"),
+  fxSpeedValue: document.querySelector("#fx-speed-value"),
+  fxPitchRow: document.querySelector("#fx-pitch-row"),
+  fxPitch: document.querySelector("#fx-pitch"),
+  fxPitchValue: document.querySelector("#fx-pitch-value"),
+  fxPitchPresets: document.querySelector("#fx-pitch-presets"),
+  fxFadeIn: document.querySelector("#fx-fade-in"),
+  fxFadeInValue: document.querySelector("#fx-fade-in-value"),
+  fxFadeOut: document.querySelector("#fx-fade-out"),
+  fxFadeOutValue: document.querySelector("#fx-fade-out-value"),
+  closeFxDialog: document.querySelector("#close-fx-dialog"),
+  cancelFx: document.querySelector("#cancel-fx"),
+  resetFx: document.querySelector("#reset-fx"),
   addMedia: document.querySelector("#add-media"),
   mediaPanel: document.querySelector(".media-panel"),
   addToTimeline: document.querySelector("#add-to-timeline"),
@@ -123,6 +144,10 @@ const elements = {
   textDuration: document.querySelector("#text-duration"),
   textSize: document.querySelector("#text-size"),
   textColor: document.querySelector("#text-color"),
+  textBgBox: document.querySelector("#text-bg-box"),
+  textApplyTrackRow: document.querySelector("#text-apply-track-row"),
+  textApplyTrack: document.querySelector("#text-apply-track"),
+  textApplyTrackLabel: document.querySelector("#text-apply-track-label"),
   closeTextDialog: document.querySelector("#close-text-dialog"),
   cancelText: document.querySelector("#cancel-text"),
   blurDialog: document.querySelector("#blur-dialog"),
@@ -173,6 +198,9 @@ const state = {
   blurAddedTrackId: null,
   blurDrag: null,
   history: null,
+  savedHistoryPresent: null,
+  projectBaseName: "Untitled project",
+  lastDirtyFlag: false,
   clipboard: null,
   statusTimer: null,
   exportInProgress: false,
@@ -182,6 +210,7 @@ const state = {
   mediaTransformDrag: null,
   cropOriginal: null,
   colorOriginal: null,
+  fxOriginal: null,
 };
 
 function activeMediaElement() {
@@ -282,15 +311,36 @@ function clamp(value, minimum, maximum) {
   return Math.min(maximum, Math.max(minimum, value));
 }
 
+function buildCanvas(orientation, resolution = 1080) {
+  const portrait = orientation === "portrait";
+  const res = Number(resolution) === 1440 ? 1440 : 1080;
+  if (portrait) {
+    return {
+      orientation: "portrait",
+      resolution: res,
+      width: res,
+      height: res === 1440 ? 2560 : 1920,
+      aspectRatio: "9:16",
+    };
+  }
+  return {
+    orientation: "landscape",
+    resolution: res,
+    width: res === 1440 ? 2560 : 1920,
+    height: res,
+    aspectRatio: "16:9",
+  };
+}
+
 function currentCanvas() {
-  return (
-    state.canvas || {
-      orientation: "landscape",
-      width: 1920,
-      height: 1080,
-      aspectRatio: "16:9",
-    }
-  );
+  if (!state.canvas) return buildCanvas("landscape", 1080);
+  const res =
+    Number(state.canvas.resolution) === 1440 ||
+    state.canvas.width === 2560 ||
+    state.canvas.height === 2560
+      ? 1440
+      : 1080;
+  return buildCanvas(state.canvas.orientation, res);
 }
 
 function updateCanvasSurface() {
@@ -319,33 +369,31 @@ function updateCanvasSurface() {
     "active",
     canvas.orientation === "portrait",
   );
+  elements.res1080.classList.toggle("active", canvas.resolution === 1080);
+  elements.res1440.classList.toggle("active", canvas.resolution === 1440);
   renderTransformBox();
 }
 
 function setCanvas(orientation, options = {}) {
-  const portrait = orientation === "portrait";
-  state.canvas = portrait
-    ? {
-        orientation: "portrait",
-        width: 1080,
-        height: 1920,
-        aspectRatio: "9:16",
-      }
-    : {
-        orientation: "landscape",
-        width: 1920,
-        height: 1080,
-        aspectRatio: "16:9",
-      };
+  const res = currentCanvas().resolution;
+  state.canvas = buildCanvas(orientation, res);
   updateCanvasSurface();
   updateFpsButtons();
   if (state.timelinePreview) renderComposition();
   if (options.record !== false) commitEdit();
   if (options.detected) {
     showStatus(
-      `Canvas detected: ${portrait ? "Portrait 9:16" : "Landscape 16:9"}`,
+      `Canvas detected: ${orientation === "portrait" ? "Portrait 9:16" : "Landscape 16:9"}`,
     );
   }
+}
+
+function setResolution(resolution, options = {}) {
+  const orientation = currentCanvas().orientation;
+  state.canvas = buildCanvas(orientation, resolution);
+  updateCanvasSurface();
+  if (state.timelinePreview) renderComposition();
+  if (options.record !== false) commitEdit();
 }
 
 function currentFps() {
@@ -400,6 +448,21 @@ function captureEditingState() {
   };
 }
 
+function updateDirtyState() {
+  const dirty = Boolean(
+    state.history &&
+      state.history.present !== state.savedHistoryPresent &&
+      (state.assets.length > 0 || state.clips.length > 0),
+  );
+  elements.projectName.textContent = dirty
+    ? `${state.projectBaseName} *`
+    : state.projectBaseName;
+  if (dirty !== state.lastDirtyFlag) {
+    state.lastDirtyFlag = dirty;
+    window.anonEditor.setDirty?.(dirty);
+  }
+}
+
 function updateEditControls() {
   elements.undo.disabled = !state.history || !History.canUndo(state.history);
   elements.redo.disabled = !state.history || !History.canRedo(state.history);
@@ -407,6 +470,7 @@ function updateEditControls() {
   elements.pasteClip.disabled = !state.clipboard;
   elements.exportVideo.disabled =
     state.clips.length === 0 || state.exportInProgress;
+  updateDirtyState();
 }
 
 function commitEdit() {
@@ -525,7 +589,9 @@ async function saveProject() {
   try {
     const result = await window.anonEditor.saveProject(projectPayload());
     if (!result) return;
-    elements.projectName.textContent = result.name;
+    state.projectBaseName = result.name;
+    state.savedHistoryPresent = state.history?.present ?? null;
+    updateDirtyState();
     showStatus(`Project saved: ${result.name}`);
   } catch (error) {
     showStatus(`Could not save project: ${error.message}`, true);
@@ -551,8 +617,9 @@ function applyOpenedProject(result) {
   state.compositionSignature = "";
   state.pendingVideoSeek = null;
   elements.timelineZoom.value = String(state.pixelsPerSecond);
-  elements.projectName.textContent = result.name;
+  state.projectBaseName = result.name;
   state.history = History.create(captureEditingState());
+  state.savedHistoryPresent = state.history.present;
   restoreEditingState(state.history.present);
   const missing = result.missingPaths.length;
   showStatus(
@@ -612,7 +679,7 @@ async function newProject() {
   state.lastExportPath = null;
   state.canvas = null;
   state.fps = null;
-  elements.projectName.textContent = "Untitled project";
+  state.projectBaseName = "Untitled project";
   elements.timelineZoom.value = String(state.pixelsPerSecond);
   elements.video.removeAttribute("src");
   elements.audio.removeAttribute("src");
@@ -634,14 +701,17 @@ async function newProject() {
   renderAssets();
   renderTimeline();
   state.history = History.create(captureEditingState());
+  state.savedHistoryPresent = state.history.present;
   updateEditControls();
   showStatus("New project ready");
 }
 
 function prepareExportDialog() {
   if (state.exportInProgress || state.clips.length === 0) return;
+  const canvas = currentCanvas();
+  const fps = currentFps();
   state.lastExportPath = null;
-  elements.exportTitle.textContent = "Export anonymous MP4";
+  elements.exportTitle.textContent = `Export ${canvas.resolution}p ${fps}fps MP4`;
   elements.exportProgress.value = 0;
   elements.exportProgress.hidden = false;
   elements.exportStage.textContent =
@@ -650,6 +720,8 @@ function prepareExportDialog() {
   elements.exportVerification.textContent = "";
   elements.exportVerification.classList.remove("error", "verified");
   elements.exportActions.hidden = false;
+  elements.exportRunningActions.hidden = true;
+  elements.abortExport.disabled = false;
   elements.exportResultActions.hidden = true;
   elements.showExportFolder.hidden = false;
   elements.openExportFile.hidden = false;
@@ -660,9 +732,11 @@ function prepareExportDialog() {
 
 async function exportTimeline() {
   if (state.exportInProgress || state.clips.length === 0) return;
+  const canvas = currentCanvas();
+  const fps = currentFps();
   state.exportInProgress = true;
   updateEditControls();
-  elements.exportTitle.textContent = "Rendering 1080p video";
+  elements.exportTitle.textContent = `Rendering ${canvas.resolution}p ${fps}fps video`;
   elements.exportProgress.hidden = false;
   elements.exportProgress.value = 0;
   elements.exportStage.textContent = "Choose the output file…";
@@ -670,6 +744,8 @@ async function exportTimeline() {
   elements.exportVerification.classList.remove("error", "verified");
   elements.exportQualityRow.hidden = true;
   elements.exportActions.hidden = true;
+  elements.exportRunningActions.hidden = false;
+  elements.abortExport.disabled = false;
   elements.exportResultActions.hidden = true;
   if (!elements.exportDialog.open) elements.exportDialog.showModal();
 
@@ -677,8 +753,9 @@ async function exportTimeline() {
     const result = await window.anonEditor.exportVideo(projectPayload(), {
       quality: elements.exportQuality.value,
     });
-    if (!result) {
+    if (!result || result.canceled) {
       elements.exportDialog.close();
+      if (result?.canceled) showStatus("Export canceled");
       return;
     }
     state.lastExportPath = result.output;
@@ -690,23 +767,26 @@ async function exportTimeline() {
       <span class="verification-pill">Source metadata <strong>0</strong></span>
       <span class="verification-pill">Chapters <strong>0</strong></span>
       <span class="verification-pill privacy-pass">Privacy verification passed</span>
-      <span class="verification-preset">Preset: ${result.quality || elements.exportQuality.value}</span>
+      <span class="verification-preset">${canvas.resolution}p ${fps}fps · Preset: ${result.quality || elements.exportQuality.value}</span>
     `;
+    elements.exportRunningActions.hidden = true;
     elements.exportResultActions.hidden = false;
     elements.showExportFolder.hidden = false;
     elements.openExportFile.hidden = false;
-    showStatus("1080p export completed and verified");
+    showStatus(`${canvas.resolution}p ${fps}fps export completed and verified`);
   } catch (error) {
     elements.exportTitle.textContent = "Export blocked";
     elements.exportStage.textContent = "No output file was published.";
     elements.exportVerification.textContent = error.message;
     elements.exportVerification.classList.add("error");
     elements.exportVerification.classList.remove("verified");
+    elements.exportRunningActions.hidden = true;
     elements.exportResultActions.hidden = false;
     elements.showExportFolder.hidden = true;
     elements.openExportFile.hidden = true;
   } finally {
     state.exportInProgress = false;
+    elements.exportRunningActions.hidden = true;
     updateEditControls();
   }
 }
@@ -796,6 +876,24 @@ function colorCssFilter(clip) {
   );
 }
 
+function clipFadeFactor(clip, time = state.playhead) {
+  if (!clip) return 1;
+  const dur = Timeline.clipDuration(clip);
+  if (dur <= 0) return 1;
+  const fIn = Math.min(dur / 2, Math.max(0, Number(clip.fadeIn) || 0));
+  const fOut = Math.min(dur / 2, Math.max(0, Number(clip.fadeOut) || 0));
+  if (fIn <= 0.001 && fOut <= 0.001) return 1;
+  const local = time - clip.start;
+  let factor = 1;
+  if (fIn > 0.001 && local < fIn) {
+    factor = Math.min(factor, clamp(local / fIn, 0, 1));
+  }
+  if (fOut > 0.001 && local > dur - fOut) {
+    factor = Math.min(factor, clamp((dur - local) / fOut, 0, 1));
+  }
+  return factor;
+}
+
 function applyMediaClipStyle(element, clip) {
   const transform = Timeline.mediaTransformAt(clip, state.playhead);
   const frame = mediaFramePercent(clip);
@@ -813,6 +911,7 @@ function applyMediaClipStyle(element, clip) {
     `inset(${transform.crop.top * 100}% ${transform.crop.right * 100}% ` +
     `${transform.crop.bottom * 100}% ${transform.crop.left * 100}%)`;
   element.style.filter = colorCssFilter(clip);
+  element.style.opacity = String(clipFadeFactor(clip, state.playhead));
 }
 
 function resetMediaClipStyle(element) {
@@ -829,6 +928,7 @@ function resetMediaClipStyle(element) {
     "transform",
     "clipPath",
     "filter",
+    "opacity",
   ]) {
     element.style[property] = "";
   }
@@ -1090,7 +1190,12 @@ function applyAudioPreviewLevels() {
   const baseClip = state.clips.find((clip) => clip.id === state.baseClipId);
   if (baseClip?.type === "video") {
     elements.video.muted = Boolean(baseClip.audioDetached || baseClip.muted);
-    elements.video.volume = clamp(baseClip.volume ?? 1, 0, 1);
+    elements.video.volume = clamp(
+      (baseClip.volume ?? 1) * clipFadeFactor(baseClip, state.playhead),
+      0,
+      1,
+    );
+    elements.video.playbackRate = Timeline.clipSpeed(baseClip);
   }
   for (const media of overlayVideos()) {
     const clip = state.clips.find(
@@ -1098,7 +1203,12 @@ function applyAudioPreviewLevels() {
     );
     if (!clip) continue;
     media.muted = Boolean(clip.audioDetached || clip.muted);
-    media.volume = clamp(clip.volume ?? 1, 0, 1);
+    media.volume = clamp(
+      (clip.volume ?? 1) * clipFadeFactor(clip, state.playhead),
+      0,
+      1,
+    );
+    media.playbackRate = Timeline.clipSpeed(clip);
   }
 }
 
@@ -1724,6 +1834,7 @@ function updateTimelineControls() {
   elements.clearTextKeyframes.disabled =
     clip?.type !== "text" || !textHasKeyframes(clip);
   elements.editBlur.disabled = clip?.type !== "blur";
+  elements.clipFx.disabled = !clip || clip.type === "blur";
   elements.timelineTimecode.textContent = formatTimelineTime(state.playhead);
   updateAudioControls();
   updateAddToTimelineButton();
@@ -2061,7 +2172,14 @@ function renderClips() {
     const body = document.createElement("span");
     body.className = "clip-body";
     const label = document.createElement("strong");
-    label.textContent = clip.assetName;
+    const fxTags = [];
+    if (Timeline.clipSpeed(clip) !== 1) fxTags.push(`${Timeline.clipSpeed(clip)}x`);
+    if (Number(clip.pitch) && clip.pitch !== 0) {
+      fxTags.push(`${clip.pitch > 0 ? "+" : ""}${clip.pitch}st`);
+    }
+    label.textContent = fxTags.length > 0
+      ? `${clip.assetName} (${fxTags.join(" · ")})`
+      : clip.assetName;
     body.append(label);
 
     const rightHandle = document.createElement("span");
@@ -2140,7 +2258,8 @@ function selectClipAtTime(clip, timelineTime) {
   state.playhead = clamp(timelineTime, clip.start, Timeline.clipEnd(clip));
   const asset = assetForClip(clip);
   if (asset?.type === "video") {
-    state.pendingVideoSeek = clip.sourceIn + (state.playhead - clip.start);
+    state.pendingVideoSeek =
+      clip.sourceIn + (state.playhead - clip.start) * Timeline.clipSpeed(clip);
   }
   renderComposition();
 }
@@ -2150,7 +2269,8 @@ function previewClipAtTime(clip, timelineTime) {
   state.playhead = clamp(timelineTime, clip.start, Timeline.clipEnd(clip));
   const asset = assetForClip(clip);
   if (asset?.type === "video") {
-    state.pendingVideoSeek = clip.sourceIn + (state.playhead - clip.start);
+    state.pendingVideoSeek =
+      clip.sourceIn + (state.playhead - clip.start) * Timeline.clipSpeed(clip);
   }
   renderComposition();
 }
@@ -2765,7 +2885,8 @@ function renderComposition() {
     if (asset && !asset.missing) {
       if (asset.type === "video") {
         state.pendingVideoSeek =
-          baseClip.sourceIn + (state.playhead - baseClip.start);
+          baseClip.sourceIn +
+          (state.playhead - baseClip.start) * Timeline.clipSpeed(baseClip);
       }
       selectAsset(asset, {
         keepView: true,
@@ -2782,7 +2903,12 @@ function renderComposition() {
         elements.video.muted = Boolean(
           baseClip.audioDetached || baseClip.muted,
         );
-        elements.video.volume = clamp(baseClip.volume ?? 1, 0, 1);
+        elements.video.volume = clamp(
+          (baseClip.volume ?? 1) * clipFadeFactor(baseClip, state.playhead),
+          0,
+          1,
+        );
+        elements.video.playbackRate = Timeline.clipSpeed(baseClip);
       }
     } else {
       elements.video.pause();
@@ -2848,9 +2974,11 @@ function renderComposition() {
     if (clip.type === "text") {
       const text = document.createElement("div");
       text.className = "text-overlay";
+      text.classList.toggle("with-box", Boolean(clip.bgBox));
       text.classList.toggle("selected", clip.id === state.selectedClipId);
       text.dataset.clipId = clip.id;
       text.textContent = clip.text;
+      text.style.opacity = String(clipFadeFactor(clip, state.playhead));
       const keyframeCount = textKeyframeCount(clip);
       text.classList.toggle("tracking", keyframeCount > 0);
       text.classList.toggle("keyframe-now", textHasKeyframeAtPlayhead(clip));
@@ -2907,8 +3035,14 @@ function renderComposition() {
       audio.src = asset.url;
       audio.preload = "auto";
       audio.muted = Boolean(clip.muted);
-      audio.volume = clamp(clip.volume ?? 1, 0, 1);
-      const sourceTime = clip.sourceIn + (state.playhead - clip.start);
+      audio.volume = clamp(
+        (clip.volume ?? 1) * clipFadeFactor(clip, state.playhead),
+        0,
+        1,
+      );
+      audio.playbackRate = Timeline.clipSpeed(clip);
+      const sourceTime =
+        clip.sourceIn + (state.playhead - clip.start) * Timeline.clipSpeed(clip);
       audio.addEventListener("loadedmetadata", async () => {
         audio.currentTime = clamp(sourceTime, 0, audio.duration || sourceTime);
         if (baseClip?.type !== "video") {
@@ -2931,7 +3065,9 @@ function renderComposition() {
           audio.pause();
           state.playhead = Timeline.clipEnd(clip);
         } else if (audio.currentTime >= clip.sourceIn) {
-          state.playhead = clip.start + (audio.currentTime - clip.sourceIn);
+          state.playhead =
+            clip.start +
+            (audio.currentTime - clip.sourceIn) / Timeline.clipSpeed(clip);
         }
         updatePlayback(audio);
         updatePlayheadVisual();
@@ -2983,9 +3119,15 @@ function renderComposition() {
 
     if (asset.type === "video") {
       layerNew.muted = Boolean(clip.audioDetached || clip.muted);
-      layerNew.volume = clamp(clip.volume ?? 1, 0, 1);
+      layerNew.volume = clamp(
+        (clip.volume ?? 1) * clipFadeFactor(clip, state.playhead),
+        0,
+        1,
+      );
+      layerNew.playbackRate = Timeline.clipSpeed(clip);
       layerNew.preload = "auto";
-      const sourceTime = clip.sourceIn + (state.playhead - clip.start);
+      const sourceTime =
+        clip.sourceIn + (state.playhead - clip.start) * Timeline.clipSpeed(clip);
       layerNew.addEventListener("loadedmetadata", async () => {
         layerNew.currentTime = clamp(
           sourceTime,
@@ -3047,10 +3189,13 @@ function syncCompositionDuringPlayback() {
       (candidate) => candidate.id === video.dataset.clipId,
     );
     if (!clip || video.readyState < 1) continue;
-    const desired = clip.sourceIn + (state.playhead - clip.start);
+    const speed = Timeline.clipSpeed(clip);
+    if (video.playbackRate !== speed) video.playbackRate = speed;
+    const desired = clip.sourceIn + (state.playhead - clip.start) * speed;
     if (Math.abs(video.currentTime - desired) > 0.15)
       video.currentTime = desired;
   }
+  applyAudioPreviewLevels();
   updateActiveMediaOverlays();
   updateActiveBlurOverlays();
   updateActiveTextOverlays();
@@ -3109,6 +3254,7 @@ function updateActiveTextOverlays() {
     const keyframeCount = textKeyframeCount(clip);
     overlay.style.left = `${position.x}%`;
     overlay.style.top = `${position.y}%`;
+    overlay.style.opacity = String(clipFadeFactor(clip, state.playhead));
     overlay.classList.toggle("tracking", keyframeCount > 0);
     overlay.classList.toggle("keyframe-now", textHasKeyframeAtPlayhead(clip));
     if (keyframeCount > 0) {
@@ -3132,6 +3278,26 @@ function openTextDialog(mode) {
   elements.textDuration.value = String(clip ? Timeline.clipDuration(clip) : 5);
   elements.textSize.value = String(clip?.fontSize || 48);
   elements.textColor.value = clip?.color || "#ffffff";
+  elements.textBgBox.checked = Boolean(clip?.bgBox);
+
+  const trackTextCount =
+    mode === "edit" && clip
+      ? state.clips.filter(
+          (candidate) =>
+            candidate.type === "text" && candidate.trackId === clip.trackId,
+        ).length
+      : 0;
+  if (trackTextCount > 1) {
+    const trackName =
+      state.tracks.find((t) => t.id === clip.trackId)?.name ||
+      clip.trackId.toUpperCase();
+    elements.textApplyTrackRow.hidden = false;
+    elements.textApplyTrack.checked = true;
+    elements.textApplyTrackLabel.textContent = `Apply style & position to all ${trackTextCount} text clips on ${trackName}`;
+  } else {
+    elements.textApplyTrackRow.hidden = true;
+    elements.textApplyTrack.checked = false;
+  }
   elements.textDialog.showModal();
   elements.textValue.focus();
 }
@@ -3142,6 +3308,7 @@ function applyTextDialog() {
   const duration = Number(elements.textDuration.value);
   const fontSize = Number(elements.textSize.value);
   const color = elements.textColor.value;
+  const bgBox = elements.textBgBox.checked;
 
   if (state.textDialogMode === "edit") {
     state.clips = Timeline.updateTextClip(state.clips, state.selectedClipId, {
@@ -3149,7 +3316,20 @@ function applyTextDialog() {
       duration,
       fontSize,
       color,
+      bgBox,
     });
+    if (elements.textApplyTrack.checked) {
+      const edited = state.clips.find(
+        (candidate) => candidate.id === state.selectedClipId,
+      );
+      if (edited) {
+        state.clips = Timeline.updateTrackTextStyle(
+          state.clips,
+          edited.trackId,
+          { fontSize, color, bgBox, x: edited.x, y: edited.y },
+        );
+      }
+    }
   } else {
     const videoTrackCount = state.tracks.filter(
       (track) => trackKind(track.id) === "video",
@@ -3165,6 +3345,7 @@ function applyTextDialog() {
       duration,
       fontSize,
       color,
+      bgBox,
     });
     state.clips = [...state.clips, clip];
     state.selectedClipId = clip.id;
@@ -3669,6 +3850,86 @@ function applyColorDialog() {
   commitEdit();
 }
 
+function fxValues() {
+  return {
+    speed: Number(elements.fxSpeed.value),
+    pitch: Number(elements.fxPitch.value),
+    fadeIn: Number(elements.fxFadeIn.value),
+    fadeOut: Number(elements.fxFadeOut.value),
+  };
+}
+
+function updateFxDialogLabels() {
+  const speed = Number(elements.fxSpeed.value);
+  const pitch = Math.round(Number(elements.fxPitch.value));
+  const fIn = Number(elements.fxFadeIn.value);
+  const fOut = Number(elements.fxFadeOut.value);
+  elements.fxSpeedValue.textContent = `${speed.toFixed(2)}x`;
+  elements.fxPitchValue.textContent = `${pitch > 0 ? "+" : ""}${pitch} st`;
+  elements.fxFadeInValue.textContent = `${fIn.toFixed(1)}s`;
+  elements.fxFadeOutValue.textContent = `${fOut.toFixed(1)}s`;
+}
+
+function previewFx() {
+  const clip = selectedClip();
+  if (!clip || clip.type === "blur") return;
+  updateFxDialogLabels();
+  state.clips = Timeline.updateClipEffects(state.clips, clip.id, fxValues());
+  renderTimeline();
+  renderComposition();
+}
+
+function openFxDialog() {
+  const clip = selectedClip();
+  if (!clip || clip.type === "blur") return;
+  const hasTimeAudio = ["video", "audio"].includes(clip.type);
+  state.fxOriginal = {
+    speed: Timeline.clipSpeed(clip),
+    pitch: Math.round(Number(clip.pitch) || 0),
+    fadeIn: Number(clip.fadeIn) || 0,
+    fadeOut: Number(clip.fadeOut) || 0,
+  };
+  elements.fxSpeedRow.hidden = !hasTimeAudio;
+  elements.fxPitchRow.hidden = !hasTimeAudio;
+  elements.fxPitchPresets.hidden = !hasTimeAudio;
+  elements.fxSpeed.value = String(state.fxOriginal.speed);
+  elements.fxPitch.value = String(state.fxOriginal.pitch);
+  elements.fxFadeIn.value = String(state.fxOriginal.fadeIn);
+  elements.fxFadeOut.value = String(state.fxOriginal.fadeOut);
+  updateFxDialogLabels();
+  if (!elements.fxDialog.open) elements.fxDialog.show();
+}
+
+function cancelFxDialog() {
+  const clip = selectedClip();
+  if (clip && state.fxOriginal) {
+    state.clips = Timeline.updateClipEffects(
+      state.clips,
+      clip.id,
+      state.fxOriginal,
+    );
+    renderTimeline();
+    renderComposition();
+  }
+  state.fxOriginal = null;
+  elements.fxDialog.close();
+}
+
+function resetFxDialog() {
+  elements.fxSpeed.value = "1";
+  elements.fxPitch.value = "0";
+  elements.fxFadeIn.value = "0";
+  elements.fxFadeOut.value = "0";
+  previewFx();
+}
+
+function applyFxDialog() {
+  previewFx();
+  state.fxOriginal = null;
+  elements.fxDialog.close();
+  commitEdit();
+}
+
 elements.addMedia.addEventListener("click", addMedia);
 elements.addToTimeline.addEventListener("click", addSelectedAssetToTimeline);
 elements.addTrack.addEventListener("click", addTrack);
@@ -3688,6 +3949,8 @@ elements.canvasLandscape.addEventListener("click", () =>
   setCanvas("landscape"),
 );
 elements.canvasPortrait.addEventListener("click", () => setCanvas("portrait"));
+elements.res1080.addEventListener("click", () => setResolution(1080));
+elements.res1440.addEventListener("click", () => setResolution(1440));
 elements.fps30.addEventListener("click", () => setFps(30));
 elements.fps60.addEventListener("click", () => setFps(60));
 elements.transformFit.addEventListener("click", () =>
@@ -3698,6 +3961,7 @@ elements.transformFill.addEventListener("click", () =>
 );
 elements.transformCrop.addEventListener("click", openCropDialog);
 elements.transformColor.addEventListener("click", openColorDialog);
+elements.clipFx.addEventListener("click", openFxDialog);
 elements.transformReset.addEventListener("click", resetSelectedTransform);
 elements.addMediaKeyframe.addEventListener("click", addSelectedMediaKeyframe);
 elements.clearMediaKeyframes.addEventListener(
@@ -3743,8 +4007,38 @@ elements.colorDialog.addEventListener("cancel", (event) => {
   event.preventDefault();
   cancelColorDialog();
 });
+for (const input of [
+  elements.fxSpeed,
+  elements.fxPitch,
+  elements.fxFadeIn,
+  elements.fxFadeOut,
+]) {
+  input.addEventListener("input", previewFx);
+}
+for (const btn of elements.fxPitchPresets.querySelectorAll("button")) {
+  btn.addEventListener("click", () => {
+    elements.fxPitch.value = btn.dataset.pitch;
+    previewFx();
+  });
+}
+elements.fxForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  applyFxDialog();
+});
+elements.closeFxDialog.addEventListener("click", cancelFxDialog);
+elements.cancelFx.addEventListener("click", cancelFxDialog);
+elements.resetFx.addEventListener("click", resetFxDialog);
+elements.fxDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  cancelFxDialog();
+});
 elements.exportVideo.addEventListener("click", prepareExportDialog);
 elements.startExport.addEventListener("click", exportTimeline);
+elements.abortExport.addEventListener("click", async () => {
+  elements.abortExport.disabled = true;
+  elements.exportStage.textContent = "Canceling export…";
+  await window.anonEditor.cancelExport();
+});
 elements.cancelExport.addEventListener("click", () =>
   elements.exportDialog.close(),
 );
@@ -3901,7 +4195,9 @@ function timelinePlaybackLoop(now) {
       media.currentTime >= clip.sourceIn &&
       media.currentTime < clip.sourceOut - 0.02
     ) {
-      state.playhead = clip.start + (media.currentTime - clip.sourceIn);
+      state.playhead =
+        clip.start +
+        (media.currentTime - clip.sourceIn) / Timeline.clipSpeed(clip);
     } else {
       state.playhead += delta;
     }
@@ -4326,6 +4622,7 @@ window.addEventListener("resize", () => {
   updateFpsButtons();
 });
 state.history = History.create(captureEditingState());
+state.savedHistoryPresent = state.history.present;
 updateEditControls();
 requestAnimationFrame(() => {
   renderTimeline();

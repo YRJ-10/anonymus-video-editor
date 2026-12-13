@@ -26,8 +26,12 @@
     );
   }
 
+  function clipSpeed(clip) {
+    return roundTime(clampNumber(clip?.speed ?? 1, 0.5, 2));
+  }
+
   function clipDuration(clip) {
-    return Math.max(0, clip.sourceOut - clip.sourceIn);
+    return roundTime(Math.max(0, clip.sourceOut - clip.sourceIn) / clipSpeed(clip));
   }
 
   function clipEnd(clip) {
@@ -158,6 +162,10 @@
       assetDuration: roundTime(duration),
       transform: normalizeTransform(null, trackId),
       colorAdjustment: normalizeColorAdjustment(null),
+      speed: 1,
+      pitch: 0,
+      fadeIn: 0,
+      fadeOut: 0,
     };
   }
 
@@ -171,6 +179,7 @@
     color = "#ffffff",
     x = 50,
     y = 50,
+    bgBox = false,
   }) {
     if (!id) throw new Error("A text clip id is required");
     const normalizedText = String(text || "").trim();
@@ -192,6 +201,9 @@
       color: /^#[0-9a-f]{6}$/i.test(color) ? color : "#ffffff",
       x: roundTime(clampNumber(x, 0, 100)),
       y: roundTime(clampNumber(y, 0, 100)),
+      bgBox: Boolean(bgBox),
+      fadeIn: 0,
+      fadeOut: 0,
       keyframes: [],
     };
   }
@@ -461,6 +473,10 @@
       assetDuration: roundTime(videoClip.assetDuration),
       volume: clampNumber(videoClip.volume ?? 1, 0, 2),
       muted: Boolean(videoClip.muted),
+      speed: clipSpeed(videoClip),
+      pitch: Math.round(clampNumber(videoClip.pitch ?? 0, -12, 12)),
+      fadeIn: roundTime(clampNumber(videoClip.fadeIn ?? 0, 0, 3)),
+      fadeOut: roundTime(clampNumber(videoClip.fadeOut ?? 0, 0, 3)),
     };
   }
 
@@ -483,6 +499,10 @@
       assetDuration: roundTime(duration),
       volume: 1,
       muted: false,
+      speed: 1,
+      pitch: 0,
+      fadeIn: 0,
+      fadeOut: 0,
     };
   }
 
@@ -525,10 +545,11 @@
 
   function trimClipLeft(clips, clipId, requestedStart, magnetic = true) {
     return updateClip(clips, clipId, (clip) => {
+      const speed = clipSpeed(clip);
       const end = clipEnd(clip);
-      const earliestStart = clip.trackId === "v1" 
-        ? clip.start - clip.sourceIn 
-        : Math.max(0, clip.start - clip.sourceIn);
+      const earliestStart = clip.trackId === "v1"
+        ? clip.start - clip.sourceIn / speed
+        : Math.max(0, clip.start - clip.sourceIn / speed);
       const latestStart = end - MIN_CLIP_DURATION;
       const nextStart = Math.min(
         latestStart,
@@ -539,15 +560,16 @@
       return {
         ...clip,
         start: roundTime(nextStart),
-        sourceIn: roundTime(clip.sourceIn + delta),
+        sourceIn: roundTime(clip.sourceIn + delta * speed),
       };
     }, magnetic);
   }
 
   function trimClipRight(clips, clipId, requestedEnd, magnetic = true) {
     return updateClip(clips, clipId, (clip) => {
+      const speed = clipSpeed(clip);
       const earliestEnd = clip.start + MIN_CLIP_DURATION;
-      const latestEnd = clip.start + (clip.assetDuration - clip.sourceIn);
+      const latestEnd = clip.start + (clip.assetDuration - clip.sourceIn) / speed;
       const nextEnd = Math.min(
         latestEnd,
         Math.max(earliestEnd, finiteNumber(requestedEnd, clipEnd(clip))),
@@ -555,7 +577,7 @@
 
       return {
         ...clip,
-        sourceOut: roundTime(clip.sourceIn + (nextEnd - clip.start)),
+        sourceOut: roundTime(clip.sourceIn + (nextEnd - clip.start) * speed),
       };
     }, magnetic);
   }
@@ -573,7 +595,8 @@
       return { clips, rightId: null };
     }
 
-    const sourceSplit = clip.sourceIn + (splitAt - clip.start);
+    const speed = clipSpeed(clip);
+    const sourceSplit = clip.sourceIn + (splitAt - clip.start) * speed;
     const left = { ...clip, sourceOut: roundTime(sourceSplit) };
     const right = {
       ...clip,
@@ -627,6 +650,7 @@
             : changes.color,
         x: changes.x === undefined ? clip.x : roundTime(clampNumber(changes.x, 0, 100)),
         y: changes.y === undefined ? clip.y : roundTime(clampNumber(changes.y, 0, 100)),
+        bgBox: changes.bgBox === undefined ? Boolean(clip.bgBox) : Boolean(changes.bgBox),
         keyframes: normalizeTextKeyframes(
           changes.keyframes ?? clip.keyframes,
           clip.sourceIn + duration,
@@ -906,6 +930,48 @@
     });
   }
 
+  function updateClipEffects(clips, clipId, changes) {
+    return updateClip(clips, clipId, (clip) => {
+      if (clip.type === "blur") return clip;
+      const next = { ...clip };
+      if (["video", "audio"].includes(clip.type)) {
+        if (changes.speed !== undefined) {
+          next.speed = roundTime(clampNumber(changes.speed, 0.5, 2));
+        }
+        if (changes.pitch !== undefined) {
+          next.pitch = Math.round(clampNumber(changes.pitch, -12, 12));
+        }
+      }
+      if (changes.fadeIn !== undefined) {
+        next.fadeIn = roundTime(clampNumber(changes.fadeIn, 0, 3));
+      }
+      if (changes.fadeOut !== undefined) {
+        next.fadeOut = roundTime(clampNumber(changes.fadeOut, 0, 3));
+      }
+      return next;
+    });
+  }
+
+  function updateTrackTextStyle(clips, trackId, style) {
+    return clips.map((clip) => {
+      if (clip.type !== "text" || clip.trackId !== trackId) return clip;
+      return {
+        ...clip,
+        fontSize:
+          style.fontSize === undefined
+            ? clip.fontSize
+            : Math.round(clampNumber(style.fontSize, 12, 160)),
+        color:
+          style.color === undefined || !/^#[0-9a-f]{6}$/i.test(style.color)
+            ? clip.color
+            : style.color,
+        bgBox: style.bgBox === undefined ? Boolean(clip.bgBox) : Boolean(style.bgBox),
+        x: style.x === undefined ? clip.x : roundTime(clampNumber(style.x, 0, 100)),
+        y: style.y === undefined ? clip.y : roundTime(clampNumber(style.y, 0, 100)),
+      };
+    });
+  }
+
   return Object.freeze({
     FRAME_DURATION,
     FRAME_RATE,
@@ -913,6 +979,7 @@
     appendClip,
     clipDuration,
     clipEnd,
+    clipSpeed,
     createAudioClip,
     createAudioAssetClip,
     createBlurClip,
@@ -948,6 +1015,8 @@
     clearMediaKeyframes,
     updateClipColorAdjustment,
     updateAudioClip,
+    updateClipEffects,
+    updateTrackTextStyle,
     updateBlurClipAtTime,
     updateBlurClip,
     updateTextClip,

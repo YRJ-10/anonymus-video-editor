@@ -106,6 +106,9 @@ function normalizeProject(input) {
       normalized.color = /^#[0-9a-f]{6}$/i.test(clip.color) ? clip.color : "#ffffff";
       normalized.x = Math.min(100, Math.max(0, finite(clip.x, 50)));
       normalized.y = Math.min(100, Math.max(0, finite(clip.y, 50)));
+      normalized.bgBox = Boolean(clip.bgBox);
+      normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
+      normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
       normalized.keyframes = normalizeTextKeyframes(
         clip.keyframes,
         normalized.assetDuration,
@@ -114,6 +117,10 @@ function normalizeProject(input) {
     } else if (type === "audio") {
       normalized.volume = Math.min(2, Math.max(0, finite(clip.volume, 1)));
       normalized.muted = Boolean(clip.muted);
+      normalized.speed = Math.min(2, Math.max(0.5, finite(clip.speed, 1)));
+      normalized.pitch = Math.round(Math.min(12, Math.max(-12, finite(clip.pitch, 0))));
+      normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
+      normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
     } else if (type === "blur") {
       normalized.assetName = cleanString(clip.assetName, 512) || "Blur / Sensor";
       normalized.effect = normalizeBlurEffect(clip.effect);
@@ -134,6 +141,10 @@ function normalizeProject(input) {
       normalized.volume = Math.min(2, Math.max(0, finite(clip.volume, 1)));
       normalized.muted = Boolean(clip.muted);
       normalized.audioDetached = Boolean(clip.audioDetached);
+      normalized.speed = type === "video" ? Math.min(2, Math.max(0.5, finite(clip.speed, 1))) : 1;
+      normalized.pitch = type === "video" ? Math.round(Math.min(12, Math.max(-12, finite(clip.pitch, 0)))) : 0;
+      normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
+      normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
     }
     return normalized;
   });
@@ -152,20 +163,30 @@ function normalizeProject(input) {
     playhead: Math.max(0, finite(input.playhead)),
     pixelsPerSecond: Math.min(240, Math.max(0.25, finite(input.pixelsPerSecond, 90))),
     fps: Number(input.fps) === 60 ? 60 : 30,
-    canvas:
-      input.canvas?.orientation === "portrait"
-        ? {
-            orientation: "portrait",
-            width: 1080,
-            height: 1920,
-            aspectRatio: "9:16",
-          }
-        : {
-            orientation: "landscape",
-            width: 1920,
-            height: 1080,
-            aspectRatio: "16:9",
-          },
+    canvas: (() => {
+      const portrait = input.canvas?.orientation === "portrait";
+      const is1440 =
+        Number(input.canvas?.resolution) === 1440 ||
+        Number(input.canvas?.width) === 2560 ||
+        Number(input.canvas?.height) === 2560;
+      const resolution = is1440 ? 1440 : 1080;
+      if (portrait) {
+        return {
+          orientation: "portrait",
+          resolution,
+          width: resolution,
+          height: is1440 ? 2560 : 1920,
+          aspectRatio: "9:16",
+        };
+      }
+      return {
+        orientation: "landscape",
+        resolution,
+        width: is1440 ? 2560 : 1920,
+        height: resolution,
+        aspectRatio: "16:9",
+      };
+    })(),
   };
 }
 

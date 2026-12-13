@@ -48,6 +48,8 @@ app.setName("Anon Editor");
 if (process.platform === "win32") app.setAppUserModelId("com.yrj.anoneditor");
 
 let mainWindow;
+let projectDirty = false;
+let activeExportController = null;
 let currentProjectPath = null;
 let pendingProjectPath = extractProjectArg(process.argv);
 
@@ -110,6 +112,19 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (url !== mainWindow.webContents.getURL()) event.preventDefault();
+  });
+  mainWindow.on("close", (event) => {
+    if (smokeTest || !projectDirty) return;
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: "warning",
+      buttons: ["Cancel", "Close without saving"],
+      defaultId: 0,
+      cancelId: 0,
+      title: "Unsaved changes",
+      message: "You have unsaved changes in this project.",
+      detail: "Close Anon Editor without saving?",
+    });
+    if (choice === 0) event.preventDefault();
   });
   if (!smokeTest) mainWindow.once("ready-to-show", () => mainWindow.show());
   mainWindow.webContents.once("did-finish-load", async () => {
@@ -421,7 +436,7 @@ async function exportVideo(_event, projectInput, options = {}) {
   const project = normalizeProject(projectInput);
   const result = await dialog.showSaveDialog(mainWindow, {
     title: "Export anonymous video",
-    buttonLabel: "Export 1080p",
+    buttonLabel: `Export ${project.canvas.resolution || 1080}p`,
     defaultPath: defaultExportPath(project),
     filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
   });
@@ -434,16 +449,27 @@ async function exportVideo(_event, projectInput, options = {}) {
     progress: 0,
     stage: "Rendering timeline",
   });
-  const exported = await exportProject(project, destination, {
-    force: true,
-    quality: options.quality,
-    onProgress: (progress) => {
-      mainWindow.webContents.send("export:progress", {
-        progress,
-        stage: progress >= 1 ? "Verifying anonymous output" : "Rendering timeline",
-      });
-    },
-  });
+  activeExportController = new AbortController();
+  let exported;
+  try {
+    exported = await exportProject(project, destination, {
+      force: true,
+      quality: options.quality,
+      signal: activeExportController.signal,
+      onProgress: (progress) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.webContents.send("export:progress", {
+          progress,
+          stage: progress >= 1 ? "Verifying anonymous output" : "Rendering timeline",
+        });
+      },
+    });
+  } catch (error) {
+    if (error?.canceled) return { canceled: true };
+    throw error;
+  } finally {
+    activeExportController = null;
+  }
   mainWindow.webContents.send("export:progress", {
     progress: 1,
     stage: "Export verified",
@@ -454,6 +480,14 @@ async function exportVideo(_event, projectInput, options = {}) {
     quality: exported.quality,
     verification: exported.verification.summary,
   };
+}
+
+function cancelExport() {
+  if (activeExportController) {
+    activeExportController.abort();
+    return true;
+  }
+  return false;
 }
 
 function showOutputInFolder(_event, filePath) {
@@ -546,6 +580,10 @@ app.whenReady().then(() => {
   ipcMain.handle("project:save", saveProject);
   ipcMain.handle("project:open", openProject);
   ipcMain.handle("export:video", exportVideo);
+  ipcMain.handle("export:cancel", cancelExport);
+  ipcMain.on("project:set-dirty", (_event, dirty) => {
+    projectDirty = Boolean(dirty);
+  });
   ipcMain.handle("output:show-in-folder", showOutputInFolder);
   ipcMain.handle("output:open-file", openOutputFile);
   Menu.setApplicationMenu(createMenu());

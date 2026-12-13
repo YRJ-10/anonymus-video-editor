@@ -721,6 +721,12 @@ button {
   user-select: none;
 }
 
+.text-overlay.with-box {
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.62);
+}
+
 .text-overlay.selected {
   border: 1px dashed rgba(255, 255, 255, 0.75);
   border-radius: 5px;
@@ -1864,6 +1870,95 @@ kbd {
 .dialog-actions .primary-button {
   border-color: #7869f4;
   background: #6555dd;
+}
+
+.text-options-row {
+  display: grid;
+  gap: 8px;
+}
+
+.text-dialog .dialog-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #cfd2da;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.text-dialog .dialog-checkbox input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #7465e4;
+}
+
+.fx-dialog {
+  position: fixed;
+  top: 92px;
+  right: 22px;
+  left: auto;
+  width: min(390px, calc(100vw - 44px));
+  margin: 0;
+  border-color: rgba(124, 108, 255, 0.48);
+  background: rgba(25, 26, 31, 0.96);
+  box-shadow:
+    0 18px 60px rgba(0, 0, 0, 0.52),
+    0 0 0 1px rgba(124, 108, 255, 0.12);
+}
+
+.fx-dialog::backdrop {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.fx-dialog form {
+  gap: 13px;
+  padding: 16px;
+}
+
+.fx-dialog .dialog-heading h2 {
+  font-size: 15px;
+}
+
+.fx-dialog .dialog-actions button {
+  min-height: 31px;
+  padding: 0 10px;
+  font-size: 10px;
+}
+
+.fx-presets {
+  display: flex;
+  gap: 5px;
+  justify-content: flex-end;
+}
+
+.fx-presets button {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid #383a45;
+  border-radius: 5px;
+  background: #202129;
+  color: #c7cad4;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.fx-presets button:hover {
+  border-color: #7c6cff;
+  background: #2b2745;
+  color: #fff;
+}
+
+.export-cpu-note {
+  padding: 3px 9px;
+  border: 1px solid #2e313b;
+  border-radius: 999px;
+  background: #14151a;
+  color: #8f94a3 !important;
+  font-size: 9px !important;
+  letter-spacing: 0.02em;
 }
 
 .app-status {

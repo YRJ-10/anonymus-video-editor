@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld(
     saveProject: (project) => ipcRenderer.invoke("project:save", project),
     openProject: () => ipcRenderer.invoke("project:open"),
     exportVideo: (project, options) => ipcRenderer.invoke("export:video", project, options),
+    cancelExport: () => ipcRenderer.invoke("export:cancel"),
+    setDirty: (dirty) => ipcRenderer.send("project:set-dirty", Boolean(dirty)),
     showInFolder: (filePath) => ipcRenderer.invoke("output:show-in-folder", filePath),
     openFile: (filePath) => ipcRenderer.invoke("output:open-file", filePath),
     onPickRequested: (callback) => {

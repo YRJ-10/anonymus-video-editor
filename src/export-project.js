@@ -47,8 +47,16 @@ function exportQualityPreset(value) {
   return EXPORT_QUALITY_PRESETS[value] || EXPORT_QUALITY_PRESETS.balanced;
 }
 
-function clipDuration(clip) {
+function clipSpeed(clip) {
+  return Math.min(2, Math.max(0.5, Number(clip.speed) || 1));
+}
+
+function sourceDuration(clip) {
   return Math.max(0, Number(clip.sourceOut) - Number(clip.sourceIn));
+}
+
+function clipDuration(clip) {
+  return sourceDuration(clip) / clipSpeed(clip);
 }
 
 function clipEnd(clip) {
@@ -66,6 +74,76 @@ function filterNumber(value) {
 function clipVolume(clip) {
   if (clip.muted) return 0;
   return Math.min(2, Math.max(0, Number(clip.volume ?? 1)));
+}
+
+function atempoChain(factor) {
+  const filters = [];
+  let remaining = factor;
+  while (remaining > 2.0) {
+    filters.push("atempo=2");
+    remaining /= 2;
+  }
+  while (remaining < 0.5) {
+    filters.push("atempo=0.5");
+    remaining /= 0.5;
+  }
+  if (Math.abs(remaining - 1) > 0.001) {
+    filters.push(`atempo=${filterNumber(remaining)}`);
+  }
+  return filters;
+}
+
+function buildAudioFilterChain(inputIndex, clip, audioLabel) {
+  const srcLen = sourceDuration(clip);
+  const timelineLen = clipDuration(clip);
+  const speed = clipSpeed(clip);
+  const pitch = Math.round(Math.min(12, Math.max(-12, Number(clip.pitch) || 0)));
+  const pitchFactor = pitch === 0 ? 1 : Math.pow(2, pitch / 12);
+  const tempoFactor = speed / pitchFactor;
+  const delay = Math.max(0, Math.round(Number(clip.start) * 1000));
+  const fIn = Math.min(timelineLen / 2, Math.max(0, Number(clip.fadeIn) || 0));
+  const fOut = Math.min(timelineLen / 2, Math.max(0, Number(clip.fadeOut) || 0));
+
+  const chain = [
+    `atrim=duration=${filterNumber(srcLen)}`,
+    "asetpts=PTS-STARTPTS",
+    "aresample=48000",
+    "aformat=sample_rates=48000:channel_layouts=stereo",
+  ];
+  if (pitch !== 0) {
+    chain.push(`asetrate=${filterNumber(48000 * pitchFactor)}`, "aresample=48000");
+  }
+  chain.push(...atempoChain(tempoFactor));
+  if (pitch !== 0 || Math.abs(speed - 1) > 0.001) {
+    chain.push(`atrim=duration=${filterNumber(timelineLen)}`);
+  }
+  chain.push(`volume=${filterNumber(clipVolume(clip))}`);
+  if (fIn > 0.001) chain.push(`afade=t=in:st=0:d=${filterNumber(fIn)}`);
+  if (fOut > 0.001) {
+    chain.push(
+      `afade=t=out:st=${filterNumber(Math.max(0, timelineLen - fOut))}:d=${filterNumber(fOut)}`,
+    );
+  }
+  chain.push(`adelay=delays=${delay}:all=1`);
+  return `[${inputIndex}:a:0]${chain.join(",")}[${audioLabel}]`;
+}
+
+function textFadeAlphaExpression(clip) {
+  const start = Number(clip.start);
+  const dur = clipDuration(clip);
+  const end = start + dur;
+  const fIn = Math.min(dur / 2, Math.max(0, Number(clip.fadeIn) || 0));
+  const fOut = Math.min(dur / 2, Math.max(0, Number(clip.fadeOut) || 0));
+  if (fIn <= 0.001 && fOut <= 0.001) return "";
+  const inExpr =
+    fIn > 0.001
+      ? `if(lt(t\\,${filterNumber(start + fIn)})\\,(t-${filterNumber(start)})/${filterNumber(fIn)}\\,`
+      : "";
+  const outExpr =
+    fOut > 0.001
+      ? `if(gt(t\\,${filterNumber(end - fOut)})\\,(${filterNumber(end)}-t)/${filterNumber(fOut)}\\,1)`
+      : "1";
+  return inExpr ? `${inExpr}${outExpr})` : outExpr;
 }
 
 function colorAdjustmentFilter(clip) {
@@ -340,10 +418,24 @@ function blurRegionsForClip(canvas, clip) {
 async function buildExportPlan(project, temporaryPaths) {
   const duration = projectDuration(project);
   if (duration <= 0) throw new Error("The timeline is empty");
-  const canvas =
-    project.canvas?.orientation === "portrait"
-      ? { orientation: "portrait", width: 1080, height: 1920 }
-      : { orientation: "landscape", width: 1920, height: 1080 };
+  const portrait = project.canvas?.orientation === "portrait";
+  const is1440 =
+    Number(project.canvas?.resolution) === 1440 ||
+    Number(project.canvas?.width) === 2560 ||
+    Number(project.canvas?.height) === 2560;
+  const canvas = portrait
+    ? {
+        orientation: "portrait",
+        resolution: is1440 ? 1440 : 1080,
+        width: is1440 ? 1440 : 1080,
+        height: is1440 ? 2560 : 1920,
+      }
+    : {
+        orientation: "landscape",
+        resolution: is1440 ? 1440 : 1080,
+        width: is1440 ? 2560 : 1920,
+        height: is1440 ? 1440 : 1080,
+      };
   const fps = Number(project.fps) === 60 ? 60 : 30;
 
   const assetByPath = new Map(project.assets.map((asset) => [asset.path, asset]));
@@ -394,7 +486,9 @@ async function buildExportPlan(project, temporaryPaths) {
     if (!fs.existsSync(asset.path)) throw new Error(`Media file is missing: ${asset.path}`);
 
     const inputIndex = index;
+    const srcLen = sourceDuration(clip);
     const clipLength = clipDuration(clip);
+    const speed = asset.type === "video" ? clipSpeed(clip) : 1;
     if (asset.type === "image") {
       inputArgs.push(
         "-loop",
@@ -411,7 +505,7 @@ async function buildExportPlan(project, temporaryPaths) {
         "-ss",
         filterNumber(clip.sourceIn),
         "-t",
-        filterNumber(clipLength),
+        filterNumber(srcLen),
         "-i",
         asset.path,
       );
@@ -492,16 +586,37 @@ async function buildExportPlan(project, temporaryPaths) {
     const yExpression = textPositionExpression(yPoints, "y");
 
     const colorFilter = colorAdjustmentFilter(clip);
-    const layerFilters = [
-      `trim=duration=${filterNumber(clipLength)}`,
-      `setpts=PTS-STARTPTS+${filterNumber(clip.start)}/TB`,
-      `fps=${fps}`,
-      scaleAndFrame,
-      crop,
-      colorFilter,
-      "setsar=1",
-      asset.type === "image" ? "format=rgba" : "",
-    ].filter(Boolean);
+    const fIn = Math.min(clipLength / 2, Math.max(0, Number(clip.fadeIn) || 0));
+    const fOut = Math.min(clipLength / 2, Math.max(0, Number(clip.fadeOut) || 0));
+    const hasFade = fIn > 0.001 || fOut > 0.001;
+    const hasSpeed = Math.abs(speed - 1) > 0.001;
+
+    const layerFilters = [`trim=duration=${filterNumber(asset.type === "image" ? clipLength : srcLen)}`];
+    if (hasSpeed || hasFade) {
+      layerFilters.push(
+        hasSpeed
+          ? `setpts=(PTS-STARTPTS)/${filterNumber(speed)}`
+          : "setpts=PTS-STARTPTS",
+      );
+    } else {
+      layerFilters.push(`setpts=PTS-STARTPTS+${filterNumber(clip.start)}/TB`);
+    }
+    layerFilters.push(`fps=${fps}`, scaleAndFrame);
+    if (crop) layerFilters.push(crop);
+    if (colorFilter) layerFilters.push(colorFilter);
+    layerFilters.push("setsar=1");
+    if (asset.type === "image" || hasFade) layerFilters.push("format=rgba");
+    if (fIn > 0.001) {
+      layerFilters.push(`fade=t=in:st=0:d=${filterNumber(fIn)}:alpha=1`);
+    }
+    if (fOut > 0.001) {
+      layerFilters.push(
+        `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
+      );
+    }
+    if ((hasSpeed || hasFade) && Number(clip.start) > 0.0001) {
+      layerFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
+    }
     filters.push(`[${inputIndex}:v:0]${layerFilters.join(",")}[${layer}]`);
     filters.push(
       `[${currentVideo}][${layer}]overlay=` +
@@ -518,14 +633,7 @@ async function buildExportPlan(project, temporaryPaths) {
       (await hasAudioStream(asset.path, audioCache))
     ) {
       const audioLabel = `audio${index}`;
-      const delay = Math.max(0, Math.round(Number(clip.start) * 1000));
-      filters.push(
-          `[${inputIndex}:a:0]atrim=duration=${filterNumber(clipLength)},` +
-          "asetpts=PTS-STARTPTS,aresample=48000," +
-          `aformat=sample_rates=48000:channel_layouts=stereo,` +
-          `volume=${filterNumber(clipVolume(clip))},` +
-          `adelay=delays=${delay}:all=1[${audioLabel}]`,
-      );
+      filters.push(buildAudioFilterChain(inputIndex, clip, audioLabel));
       audioLabels.push(audioLabel);
     }
   }
@@ -539,25 +647,18 @@ async function buildExportPlan(project, temporaryPaths) {
       throw new Error(`Audio stream is missing: ${clip.assetName}`);
     }
 
-    const clipLength = clipDuration(clip);
+    const srcLen = sourceDuration(clip);
     const inputIndex = visualClips.length + index;
     inputArgs.push(
       "-ss",
       filterNumber(clip.sourceIn),
       "-t",
-      filterNumber(clipLength),
+      filterNumber(srcLen),
       "-i",
       asset.path,
     );
     const audioLabel = `detachedAudio${index}`;
-    const delay = Math.max(0, Math.round(Number(clip.start) * 1000));
-    filters.push(
-      `[${inputIndex}:a:0]atrim=duration=${filterNumber(clipLength)},` +
-        "asetpts=PTS-STARTPTS,aresample=48000," +
-        "aformat=sample_rates=48000:channel_layouts=stereo," +
-        `volume=${filterNumber(clipVolume(clip))},` +
-        `adelay=delays=${delay}:all=1[${audioLabel}]`,
-    );
+    filters.push(buildAudioFilterChain(inputIndex, clip, audioLabel));
     audioLabels.push(audioLabel);
   }
 
@@ -598,10 +699,14 @@ async function buildExportPlan(project, temporaryPaths) {
     const color = /^#[0-9a-f]{6}$/i.test(clip.color)
       ? `0x${clip.color.slice(1)}`
       : "0xFFFFFF";
+    const boxPart = clip.bgBox ? ":box=1:boxcolor=0x000000@0.6:boxborderw=10" : "";
+    const alphaExpr = textFadeAlphaExpression(clip);
+    const alphaPart = alphaExpr ? `:alpha='${alphaExpr}'` : "";
     filters.push(
       `[${currentVideo}]drawtext=fontfile='${escapeFilterPath(fontFile)}':` +
         `textfile='${escapeFilterPath(textFile)}':reload=0:expansion=none:` +
-        `fontsize=${Math.round(Number(clip.fontSize) || 48)}:fontcolor=${color}:` +
+        `fontsize=${Math.round(Number(clip.fontSize) || 48)}:fontcolor=${color}` +
+        `${boxPart}${alphaPart}:` +
         `x=(w-text_w)*(${x}):y=(h-text_h)*(${y}):` +
         `enable='between(t,${filterNumber(clip.start)},${filterNumber(clipEnd(clip))})'` +
         `[${nextVideo}]`,
@@ -637,16 +742,43 @@ async function buildExportPlan(project, temporaryPaths) {
   };
 }
 
-function runFfmpeg(args, duration, onProgress) {
+function createExportCanceledError() {
+  const error = new Error("Export canceled by user");
+  error.canceled = true;
+  return error;
+}
+
+function runFfmpeg(args, duration, onProgress, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createExportCanceledError());
+      return;
+    }
+
     const child = spawn(bundledMediaTool("ffmpeg"), args, {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let progressBuffer = "";
     let errorOutput = "";
+    let canceled = false;
+
+    const onAbort = () => {
+      canceled = true;
+      try {
+        child.kill();
+      } catch {
+        // Ignore if child already exited.
+      }
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
 
     child.stdout.on("data", (chunk) => {
+      if (canceled) return;
       progressBuffer += chunk.toString("utf8");
       const lines = progressBuffer.split(/\r?\n/);
       progressBuffer = lines.pop() || "";
@@ -664,9 +796,14 @@ function runFfmpeg(args, duration, onProgress) {
     child.stderr.on("data", (chunk) => {
       if (errorOutput.length < 2 * 1024 * 1024) errorOutput += chunk.toString("utf8");
     });
-    child.on("error", (error) => reject(error));
+    child.on("error", (error) => {
+      cleanup();
+      reject(canceled ? createExportCanceledError() : error);
+    });
     child.on("close", (code) => {
-      if (code === 0) resolve();
+      cleanup();
+      if (canceled) reject(createExportCanceledError());
+      else if (code === 0) resolve();
       else reject(new Error(`FFmpeg export failed${errorOutput.trim() ? `: ${errorOutput.trim()}` : ""}`));
     });
   });
@@ -720,7 +857,13 @@ async function exportProject(project, outputPath, options = {}) {
     "-profile:v",
     "high",
     "-level:v",
-    plan.fps === 60 ? "4.2" : "4.1",
+    plan.canvas.resolution === 1440
+      ? plan.fps === 60
+        ? "5.1"
+        : "5.0"
+      : plan.fps === 60
+        ? "4.2"
+        : "4.1",
     "-flags:v",
     "+bitexact",
     "-bsf:v",
@@ -776,13 +919,16 @@ async function exportProject(project, outputPath, options = {}) {
   ];
 
   try {
-    await runFfmpeg(args, plan.duration, options.onProgress);
+    await runFfmpeg(args, plan.duration, options.onProgress, options.signal);
+    if (options.signal?.aborted) throw createExportCanceledError();
     removeMoovMetadataBoxes(temporaryPaths.output);
+    if (options.signal?.aborted) throw createExportCanceledError();
     const verification = await verifyFile(temporaryPaths.output, {
       width: plan.canvas.width,
       height: plan.canvas.height,
       fps: plan.fps,
     });
+    if (options.signal?.aborted) throw createExportCanceledError();
     if (!verification.ok) {
       throw new Error(`Export failed privacy verification:\n- ${verification.issues.join("\n- ")}`);
     }
