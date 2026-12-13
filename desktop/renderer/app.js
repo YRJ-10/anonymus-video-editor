@@ -154,6 +154,8 @@ const state = {
   playhead: 0,
   pixelsPerSecond: 90,
   timelineDrag: null,
+  trackDrag: null,
+  suppressTrackClick: false,
   timelineResizeDrag: null,
   timelineSnapEnabled: true,
   timelinePreview: false,
@@ -218,6 +220,10 @@ function hasClipsOnTrack(trackId) {
 
 function canDeleteTrack(track) {
   return Boolean(track) && track.id !== "v1" && !hasClipsOnTrack(track.id);
+}
+
+function isOverlayTrack(track) {
+  return Boolean(track) && trackKind(track.id) === "video" && track.id !== "v1";
 }
 
 function ensureAudioTrack() {
@@ -1592,6 +1598,123 @@ function deleteTrack(trackId) {
   commitEdit();
 }
 
+function reorderOverlayTrack(trackId, targetTrackId, place) {
+  if (!trackId || !targetTrackId || trackId === targetTrackId) return false;
+  const v1 = state.tracks.filter((track) => track.id === "v1");
+  const overlays = state.tracks.filter((track) => isOverlayTrack(track));
+  const audios = state.tracks.filter((track) => trackKind(track.id) === "audio");
+
+  const visualOverlays = overlays.slice().reverse();
+  const fromIndex = visualOverlays.findIndex((track) => track.id === trackId);
+  if (fromIndex === -1) return false;
+
+  const [moved] = visualOverlays.splice(fromIndex, 1);
+  const targetIndex = visualOverlays.findIndex(
+    (track) => track.id === targetTrackId,
+  );
+  if (targetIndex === -1) return false;
+
+  const insertIndex = place === "after" ? targetIndex + 1 : targetIndex;
+  visualOverlays.splice(insertIndex, 0, moved);
+
+  const nextOverlays = visualOverlays.reverse();
+  const changed = nextOverlays.some(
+    (track, index) => track.id !== overlays[index]?.id,
+  );
+  if (!changed) return false;
+
+  state.tracks = [...v1, ...nextOverlays, ...audios];
+  return true;
+}
+
+function clearTrackDragIndicators() {
+  for (const el of elements.trackLabelList.querySelectorAll(
+    ".dragging-track, .drop-before, .drop-after",
+  )) {
+    el.classList.remove("dragging-track", "drop-before", "drop-after");
+  }
+  for (const el of elements.trackLanes.querySelectorAll(
+    ".dragging-track, .drop-before, .drop-after",
+  )) {
+    el.classList.remove("dragging-track", "drop-before", "drop-after");
+  }
+}
+
+function updateTrackDrag(event) {
+  const drag = state.trackDrag;
+  if (!drag) return;
+  if (!drag.active) {
+    if (Math.abs(event.clientY - drag.startY) < 4) return;
+    drag.active = true;
+  }
+
+  const overlayLabels = [
+    ...elements.trackLabelList.querySelectorAll(".track-label.overlay-track"),
+  ];
+  if (overlayLabels.length < 2) return;
+
+  let targetLabel = overlayLabels[overlayLabels.length - 1];
+  let place = "after";
+  for (const label of overlayLabels) {
+    const rect = label.getBoundingClientRect();
+    const midpoint = rect.top + rect.height / 2;
+    if (event.clientY < midpoint) {
+      targetLabel = label;
+      place = "before";
+      break;
+    }
+    targetLabel = label;
+    place = "after";
+  }
+
+  drag.targetTrackId = targetLabel.dataset.trackId;
+  drag.place = place;
+
+  clearTrackDragIndicators();
+  const draggedLabel = elements.trackLabelList.querySelector(
+    `[data-track-id="${drag.trackId}"]`,
+  );
+  const draggedLane = elements.trackLanes.querySelector(
+    `[data-track-id="${drag.trackId}"]`,
+  );
+  draggedLabel?.classList.add("dragging-track");
+  draggedLane?.classList.add("dragging-track");
+
+  if (drag.targetTrackId && drag.targetTrackId !== drag.trackId) {
+    const cls = place === "before" ? "drop-before" : "drop-after";
+    targetLabel.classList.add(cls);
+    const targetLane = elements.trackLanes.querySelector(
+      `[data-track-id="${drag.targetTrackId}"]`,
+    );
+    targetLane?.classList.add(cls);
+  }
+}
+
+function endTrackDrag() {
+  const drag = state.trackDrag;
+  if (!drag) return;
+  state.trackDrag = null;
+  clearTrackDragIndicators();
+  if (!drag.active) return;
+
+  state.suppressTrackClick = true;
+  setTimeout(() => {
+    state.suppressTrackClick = false;
+  }, 0);
+
+  if (
+    drag.targetTrackId &&
+    drag.targetTrackId !== drag.trackId &&
+    reorderOverlayTrack(drag.trackId, drag.targetTrackId, drag.place)
+  ) {
+    state.activeTrackId = drag.trackId;
+    renderTimeline();
+    renderComposition();
+    updateAddToTimelineButton();
+    commitEdit();
+  }
+}
+
 function renderTrackStructure() {
   elements.trackLabelList.replaceChildren();
   elements.trackLanes.replaceChildren();
@@ -1603,10 +1726,15 @@ function renderTrackStructure() {
     ...state.tracks.filter((track) => trackKind(track.id) === "audio"),
   ];
   for (const track of visualTracks) {
+    const overlay = isOverlayTrack(track);
     const label = document.createElement("div");
     label.className = "track-label";
+    label.classList.toggle("overlay-track", overlay);
     label.classList.toggle("active", track.id === state.activeTrackId);
     label.dataset.trackId = track.id;
+    if (overlay) {
+      label.title = `Drag up/down to reorder ${track.name}`;
+    }
     const emptyTrack = !hasClipsOnTrack(track.id);
     const name = document.createElement("strong");
     name.textContent = track.name;
@@ -1630,7 +1758,21 @@ function renderTrackStructure() {
       });
       label.append(remove);
     }
+    if (overlay) {
+      label.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || event.target.closest(".track-delete")) return;
+        event.preventDefault();
+        state.trackDrag = {
+          trackId: track.id,
+          startY: event.clientY,
+          active: false,
+          targetTrackId: null,
+          place: null,
+        };
+      });
+    }
     label.addEventListener("click", () => {
+      if (state.suppressTrackClick) return;
       state.selectedClipId = null;
       state.activeTrackId = track.id;
       renderTimeline();
@@ -3733,6 +3875,7 @@ function flushPointerMove() {
   pendingPointerEvent = null;
   if (!event) return;
   handleTimelinePointerMove(event);
+  updateTrackDrag(event);
   updateTextPosition(event);
   updateBlurTransform(event);
   updateMediaTransform(event);
@@ -3746,6 +3889,7 @@ function finishPointerInteractions() {
   }
   pendingPointerEvent = null;
   endTimelineDrag();
+  endTrackDrag();
   endBlurTransform();
   endMediaTransform();
   endTimelineResize();
@@ -3757,6 +3901,7 @@ function finishPointerInteractions() {
 document.addEventListener("pointermove", (event) => {
   if (
     !state.timelineDrag &&
+    !state.trackDrag &&
     !state.textDrag &&
     !state.blurDrag &&
     !state.mediaTransformDrag &&
@@ -3764,7 +3909,7 @@ document.addEventListener("pointermove", (event) => {
   ) {
     return;
   }
-  if (state.timelineDrag) event.preventDefault();
+  if (state.timelineDrag || state.trackDrag) event.preventDefault();
   pendingPointerEvent = event;
   if (!pointerMoveFrame) {
     pointerMoveFrame = requestAnimationFrame(flushPointerMove);

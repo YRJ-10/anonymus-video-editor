@@ -1191,6 +1191,29 @@ kbd {
   background: #211f31;
 }
 
+.track-label.overlay-track {
+  cursor: grab;
+}
+
+.track-label.overlay-track.dragging-track {
+  cursor: grabbing;
+}
+
+.track-label.dragging-track,
+.track-lane.dragging-track {
+  opacity: 0.55;
+}
+
+.track-label.drop-before,
+.track-lane.drop-before {
+  box-shadow: inset 0 3px 0 #8a7bff;
+}
+
+.track-label.drop-after,
+.track-lane.drop-after {
+  box-shadow: inset 0 -3px 0 #8a7bff;
+}
+
 .track-label strong {
   color: #aaaeb8;
   font-size: 10px;
