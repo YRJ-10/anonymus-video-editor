@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld(
   "anonEditor",
   Object.freeze({
     pickMedia: () => ipcRenderer.invoke("media:pick"),
+    pickSubtitle: () => ipcRenderer.invoke("subtitle:pick"),
     newProject: () => ipcRenderer.invoke("project:new"),
     saveProject: (project) => ipcRenderer.invoke("project:save", project),
     openProject: () => ipcRenderer.invoke("project:open"),

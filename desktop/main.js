@@ -28,6 +28,7 @@ const {
   serializeProject,
 } = require("./project-file");
 const { exportProject } = require("../src/export-project");
+const { parseSubtitles } = require("./subtitle-parser");
 
 const smokeTest = process.argv.includes("--smoke-test");
 
@@ -248,6 +249,32 @@ async function pickMedia() {
   return Object.freeze(media);
 }
 
+const MAX_SUBTITLE_BYTES = 5 * 1024 * 1024;
+
+async function pickSubtitle() {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Import subtitle",
+    buttonLabel: "Import subtitle",
+    properties: ["openFile"],
+    filters: [{ name: "Subtitles (SRT, VTT)", extensions: ["srt", "vtt"] }],
+  });
+
+  if (result.canceled || result.filePaths.length === 0) return null;
+
+  const filePath = result.filePaths[0];
+  const stat = await fsPromises.stat(filePath);
+  if (stat.size > MAX_SUBTITLE_BYTES) {
+    throw new Error("Subtitle file exceeds the 5 MB limit");
+  }
+
+  const content = await fsPromises.readFile(filePath, "utf8");
+  const entries = parseSubtitles(content);
+  return {
+    name: path.basename(filePath),
+    entries,
+  };
+}
+
 function newProject() {
   currentProjectPath = null;
   return true;
@@ -426,6 +453,7 @@ function createMenu() {
 app.whenReady().then(() => {
   installOfflineBoundary();
   ipcMain.handle("media:pick", pickMedia);
+  ipcMain.handle("subtitle:pick", pickSubtitle);
   ipcMain.handle("project:new", newProject);
   ipcMain.handle("project:save", saveProject);
   ipcMain.handle("project:open", openProject);

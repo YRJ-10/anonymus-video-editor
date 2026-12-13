@@ -62,6 +62,7 @@ const elements = {
   addMedia: document.querySelector("#add-media"),
   addToTimeline: document.querySelector("#add-to-timeline"),
   addText: document.querySelector("#add-text"),
+  importSrt: document.querySelector("#import-srt"),
   editText: document.querySelector("#edit-text"),
   addTextKeyframe: document.querySelector("#add-text-keyframe"),
   clearTextKeyframes: document.querySelector("#clear-text-keyframes"),
@@ -1144,6 +1145,7 @@ function renderAssets() {
     addToBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       subMenu.style.display = subMenu.style.display === "none" ? "flex" : "none";
+      positionAssetDropdown(dropdown, menuBtn);
     });
 
     const isAudio = asset.type === "audio";
@@ -1165,9 +1167,11 @@ function renderAssets() {
 
     menuBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      dropdown.classList.toggle("hidden");
-      if (dropdown.classList.contains("hidden")) {
-        subMenu.style.display = "none";
+      const willOpen = dropdown.classList.contains("hidden");
+      closeAssetDropdowns();
+      if (willOpen) {
+        dropdown.classList.remove("hidden");
+        positionAssetDropdown(dropdown, menuBtn);
       }
     });
 
@@ -1176,6 +1180,33 @@ function renderAssets() {
 
     elements.assetList.append(card);
   }
+}
+
+function closeAssetDropdowns() {
+  for (const dropdown of elements.assetList.querySelectorAll(
+    ".asset-dropdown:not(.hidden)",
+  )) {
+    dropdown.classList.add("hidden");
+    const subMenu = dropdown.querySelector(".asset-submenu");
+    if (subMenu) subMenu.style.display = "none";
+  }
+}
+
+function positionAssetDropdown(dropdown, anchor) {
+  const rect = anchor.getBoundingClientRect();
+  const menuRect = dropdown.getBoundingClientRect();
+  const margin = 8;
+  let left = rect.right - menuRect.width;
+  if (left < margin) left = margin;
+  if (left + menuRect.width > window.innerWidth - margin) {
+    left = window.innerWidth - menuRect.width - margin;
+  }
+  let top = rect.bottom + 4;
+  if (top + menuRect.height > window.innerHeight - margin) {
+    top = Math.max(margin, rect.top - menuRect.height - 4);
+  }
+  dropdown.style.left = `${Math.round(left)}px`;
+  dropdown.style.top = `${Math.round(top)}px`;
 }
 
 document.addEventListener("click", (e) => {
@@ -1189,6 +1220,8 @@ document.addEventListener("click", (e) => {
     }
   }
 });
+
+elements.assetList.addEventListener("scroll", closeAssetDropdowns);
 
 function playbackElement() {
   if (elements.video.classList.contains("visible")) return elements.video;
@@ -2779,6 +2812,56 @@ function applyTextDialog() {
   commitEdit();
 }
 
+async function importSubtitleFile() {
+  elements.importSrt.disabled = true;
+  try {
+    const result = await window.anonEditor.pickSubtitle();
+    if (!result) return;
+    const entries = Array.isArray(result.entries) ? result.entries : [];
+    if (entries.length === 0) {
+      showStatus("No valid subtitle entries found in file", true);
+      return;
+    }
+
+    const emptyOverlayTrack = state.tracks.find(
+      (track) =>
+        track.id !== "v1" &&
+        trackKind(track.id) === "video" &&
+        !hasClipsOnTrack(track.id),
+    );
+    const subtitleTrack = emptyOverlayTrack || addTrack(false);
+    const fontSize = currentCanvas().orientation === "portrait" ? 36 : 42;
+    const newClips = entries.map((entry) =>
+      Timeline.createTextClip({
+        id: crypto.randomUUID(),
+        text: entry.text,
+        trackId: subtitleTrack.id,
+        start: entry.start,
+        duration: Math.max(Timeline.MIN_CLIP_DURATION, entry.end - entry.start),
+        fontSize,
+        color: "#ffffff",
+        x: 50,
+        y: 88,
+      }),
+    );
+
+    state.clips = [...state.clips, ...newClips];
+    state.activeTrackId = subtitleTrack.id;
+    state.selectedClipId = newClips[0].id;
+    state.timelinePreview = true;
+    renderTimeline();
+    renderComposition();
+    commitEdit();
+    showStatus(
+      `Imported ${newClips.length} subtitle${newClips.length === 1 ? "" : "s"} to ${subtitleTrack.name}`,
+    );
+  } catch (error) {
+    showStatus(`Could not import subtitle: ${error.message}`, true);
+  } finally {
+    elements.importSrt.disabled = false;
+  }
+}
+
 function blurValues() {
   return {
     duration: Number(elements.blurDuration.value),
@@ -3318,6 +3401,7 @@ elements.redo.addEventListener("click", redoEdit);
 elements.copyClip.addEventListener("click", copySelectedClip);
 elements.pasteClip.addEventListener("click", pasteClipboardClip);
 elements.addText.addEventListener("click", () => openTextDialog("add"));
+elements.importSrt.addEventListener("click", importSubtitleFile);
 elements.editText.addEventListener("click", () => openTextDialog("edit"));
 elements.addTextKeyframe.addEventListener("click", addSelectedTextKeyframe);
 elements.clearTextKeyframes.addEventListener(
