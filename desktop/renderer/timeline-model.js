@@ -8,6 +8,9 @@
   const FRAME_RATE = 30;
   const FRAME_DURATION = 1 / FRAME_RATE;
   const MIN_CLIP_DURATION = 0.1;
+  const textKeyframeCache = new WeakMap();
+  const blurKeyframeCache = new WeakMap();
+  const mediaKeyframeCache = new WeakMap();
 
   function finiteNumber(value, fallback = 0) {
     return Number.isFinite(value) ? value : fallback;
@@ -227,12 +230,21 @@
       y: roundTime(clampNumber(clip?.y ?? 50, 0, 100)),
     };
     if (!clip || clip.type !== "text") return fallback;
+    if (!Array.isArray(clip.keyframes) || clip.keyframes.length === 0) return fallback;
     const assetDuration = Math.max(
       clip.sourceOut || 0,
       clip.assetDuration || 0,
       MIN_CLIP_DURATION,
     );
-    const keyframes = normalizeTextKeyframes(clip.keyframes, assetDuration, fallback);
+    let cached = textKeyframeCache.get(clip.keyframes);
+    if (!cached || cached.duration !== assetDuration) {
+      cached = {
+        duration: assetDuration,
+        list: normalizeTextKeyframes(clip.keyframes, assetDuration, fallback),
+      };
+      textKeyframeCache.set(clip.keyframes, cached);
+    }
+    const keyframes = cached.list;
     if (keyframes.length === 0) return fallback;
 
     const sourceTime = snapFrameTime(
@@ -295,12 +307,21 @@
   function blurEffectAt(clip, timelineTime) {
     const fallback = normalizeBlurEffect(clip?.effect);
     if (!clip || clip.type !== "blur") return fallback;
+    if (!Array.isArray(clip.keyframes) || clip.keyframes.length === 0) return fallback;
     const assetDuration = Math.max(
       clip.sourceOut || 0,
       clip.assetDuration || 0,
       MIN_CLIP_DURATION,
     );
-    const keyframes = normalizeBlurKeyframes(clip.keyframes, assetDuration, fallback);
+    let cached = blurKeyframeCache.get(clip.keyframes);
+    if (!cached || cached.duration !== assetDuration) {
+      cached = {
+        duration: assetDuration,
+        list: normalizeBlurKeyframes(clip.keyframes, assetDuration, fallback),
+      };
+      blurKeyframeCache.set(clip.keyframes, cached);
+    }
+    const keyframes = cached.list;
     if (keyframes.length === 0) return fallback;
 
     const sourceTime = snapFrameTime(
@@ -358,12 +379,23 @@
   function mediaTransformAt(clip, timelineTime) {
     const fallback = normalizeTransform(clip?.transform, clip?.trackId || "v1");
     if (!clip || !["video", "image"].includes(clip.type)) return fallback;
+    if (!Array.isArray(clip.keyframes) || clip.keyframes.length === 0) return fallback;
     const assetDuration = Math.max(
       clip.sourceOut || 0,
       clip.assetDuration || 0,
       MIN_CLIP_DURATION,
     );
-    const keyframes = normalizeMediaKeyframes(clip.keyframes, assetDuration, fallback, clip.trackId);
+    const trackId = clip.trackId || "v1";
+    let cached = mediaKeyframeCache.get(clip.keyframes);
+    if (!cached || cached.duration !== assetDuration || cached.trackId !== trackId) {
+      cached = {
+        duration: assetDuration,
+        trackId,
+        list: normalizeMediaKeyframes(clip.keyframes, assetDuration, fallback, trackId),
+      };
+      mediaKeyframeCache.set(clip.keyframes, cached);
+    }
+    const keyframes = cached.list;
     if (keyframes.length === 0) return fallback;
 
     const sourceTime = snapFrameTime(

@@ -82,4 +82,4 @@ function runProcess(command, args, options = {}) {
   });
 }
 
-module.exports = { runProcess };
+module.exports = { bundledMediaTool, runProcess };

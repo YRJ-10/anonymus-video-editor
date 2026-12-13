@@ -129,13 +129,30 @@ function parseBoxes(
   return boxes;
 }
 
-function directChildren(boxes, parent = null) {
+function buildChildrenMap(boxes) {
+  const map = new Map();
+  for (const box of boxes) {
+    let list = map.get(box.parentOffset);
+    if (!list) {
+      list = [];
+      map.set(box.parentOffset, list);
+    }
+    list.push(box);
+  }
+  return map;
+}
+
+function directChildren(boxes, parent = null, childrenMap = null) {
   const parentOffset = parent?.offset ?? null;
+  if (childrenMap) return childrenMap.get(parentOffset) || [];
   return boxes.filter((box) => box.parentOffset === parentOffset);
 }
 
-function requireCount(issues, boxes, parent, type, minimum, maximum = minimum) {
-  const count = directChildren(boxes, parent).filter((box) => box.type === type).length;
+function requireCount(issues, boxes, parent, type, minimum, maximum = minimum, childrenMap = null) {
+  let count = 0;
+  for (const box of directChildren(boxes, parent, childrenMap)) {
+    if (box.type === type) count += 1;
+  }
   if (count < minimum || count > maximum) {
     const scope = parent?.path || "root";
     const expected = minimum === maximum ? String(minimum) : `${minimum}-${maximum}`;
@@ -243,19 +260,19 @@ function readSampleToChunk(buffer, stsc) {
   return entries;
 }
 
-function readAvcNalLengthSize(buffer, boxes, avc1) {
-  const avcC = directChildren(boxes, avc1).find((box) => box.type === "avcC");
+function readAvcNalLengthSize(buffer, boxes, avc1, childrenMap = null) {
+  const avcC = directChildren(boxes, avc1, childrenMap).find((box) => box.type === "avcC");
   if (!avcC) throw new Error(`${avc1.path} is missing avcC`);
   requireBytes(buffer, avcC.payloadOffset, 5, avcC.path);
   return (buffer[avcC.payloadOffset + 4] & 0x03) + 1;
 }
 
-function sampleEntryForTrack(boxes, track) {
-  const mdia = directChildren(boxes, track).find((box) => box.type === "mdia");
-  const minf = directChildren(boxes, mdia).find((box) => box.type === "minf");
-  const stbl = directChildren(boxes, minf).find((box) => box.type === "stbl");
-  const stsd = directChildren(boxes, stbl).find((box) => box.type === "stsd");
-  const sampleEntry = directChildren(boxes, stsd).find((box) =>
+function sampleEntryForTrack(boxes, track, childrenMap = null) {
+  const mdia = directChildren(boxes, track, childrenMap).find((box) => box.type === "mdia");
+  const minf = directChildren(boxes, mdia, childrenMap).find((box) => box.type === "minf");
+  const stbl = directChildren(boxes, minf, childrenMap).find((box) => box.type === "stbl");
+  const stsd = directChildren(boxes, stbl, childrenMap).find((box) => box.type === "stsd");
+  const sampleEntry = directChildren(boxes, stsd, childrenMap).find((box) =>
     ["avc1", "mp4a"].includes(box.type),
   );
   return { mdia, minf, stbl, stsd, sampleEntry };
@@ -263,15 +280,17 @@ function sampleEntryForTrack(boxes, track) {
 
 function readMp4TrackSamples(mp4) {
   const { boxes, buffer } = mp4;
-  const moov = directChildren(boxes).find((box) => box.type === "moov");
-  const tracks = directChildren(boxes, moov).filter((box) => box.type === "trak");
+  const childrenMap = mp4.childrenMap || buildChildrenMap(boxes);
+  const moov = directChildren(boxes, null, childrenMap).find((box) => box.type === "moov");
+  const tracks = directChildren(boxes, moov, childrenMap).filter((box) => box.type === "trak");
 
   return tracks.map((track) => {
-    const { stbl, sampleEntry } = sampleEntryForTrack(boxes, track);
+    const { stbl, sampleEntry } = sampleEntryForTrack(boxes, track, childrenMap);
     if (!stbl || !sampleEntry) throw new Error(`${track.path} is missing a sample entry`);
-    const stsz = directChildren(boxes, stbl).find((box) => box.type === "stsz");
-    const stsc = directChildren(boxes, stbl).find((box) => box.type === "stsc");
-    const chunkOffsetBox = directChildren(boxes, stbl).find((box) =>
+    const stblChildren = directChildren(boxes, stbl, childrenMap);
+    const stsz = stblChildren.find((box) => box.type === "stsz");
+    const stsc = stblChildren.find((box) => box.type === "stsc");
+    const chunkOffsetBox = stblChildren.find((box) =>
       ["stco", "co64"].includes(box.type),
     );
     if (!stsz || !stsc || !chunkOffsetBox) {
@@ -322,7 +341,7 @@ function readMp4TrackSamples(mp4) {
       chunkOffsets,
       samples,
       nalLengthSize: sampleEntry.type === "avc1"
-        ? readAvcNalLengthSize(buffer, boxes, sampleEntry)
+        ? readAvcNalLengthSize(buffer, boxes, sampleEntry, childrenMap)
         : null,
     };
   });
@@ -331,6 +350,7 @@ function readMp4TrackSamples(mp4) {
 function validateMp4Structure(mp4) {
   const issues = [];
   const { boxes, buffer } = mp4;
+  const childrenMap = mp4.childrenMap || buildChildrenMap(boxes);
 
   for (const box of boxes) {
     const allowed = ALLOWED_CHILDREN[box.parentType];
@@ -342,7 +362,7 @@ function validateMp4Structure(mp4) {
   const parents = [null, ...boxes.filter((box) => CONTAINER_BOXES.has(box.type))];
   for (const parent of parents) {
     const counts = new Map();
-    for (const child of directChildren(boxes, parent)) {
+    for (const child of directChildren(boxes, parent, childrenMap)) {
       counts.set(child.type, (counts.get(child.type) || 0) + 1);
     }
     for (const [type, count] of counts) {
@@ -353,11 +373,11 @@ function validateMp4Structure(mp4) {
     }
   }
 
-  requireCount(issues, boxes, null, "ftyp", 1);
-  requireCount(issues, boxes, null, "free", 1);
-  requireCount(issues, boxes, null, "mdat", 1);
-  requireCount(issues, boxes, null, "moov", 1);
-  const topLevel = directChildren(boxes);
+  requireCount(issues, boxes, null, "ftyp", 1, 1, childrenMap);
+  requireCount(issues, boxes, null, "free", 1, 1, childrenMap);
+  requireCount(issues, boxes, null, "mdat", 1, 1, childrenMap);
+  requireCount(issues, boxes, null, "moov", 1, 1, childrenMap);
+  const topLevel = directChildren(boxes, null, childrenMap);
   if (topLevel.map((box) => box.type).join(",") !== "ftyp,free,mdat,moov") {
     issues.push("top-level MP4 boxes must be ordered ftyp,free,mdat,moov");
   }
@@ -365,47 +385,50 @@ function validateMp4Structure(mp4) {
   if (free && free.size !== 8) issues.push("free box must be an empty 8-byte box");
 
   const moov = topLevel.find((box) => box.type === "moov");
-  requireCount(issues, boxes, moov, "mvhd", 1);
-  requireCount(issues, boxes, moov, "trak", 1, 2);
-  for (const track of directChildren(boxes, moov).filter((box) => box.type === "trak")) {
-    requireCount(issues, boxes, track, "tkhd", 1);
-    requireCount(issues, boxes, track, "edts", 1);
-    requireCount(issues, boxes, track, "mdia", 1);
-    const edts = directChildren(boxes, track).find((box) => box.type === "edts");
-    const mdia = directChildren(boxes, track).find((box) => box.type === "mdia");
-    requireCount(issues, boxes, edts, "elst", 1);
-    requireCount(issues, boxes, mdia, "mdhd", 1);
-    requireCount(issues, boxes, mdia, "hdlr", 1);
-    requireCount(issues, boxes, mdia, "minf", 1);
+  requireCount(issues, boxes, moov, "mvhd", 1, 1, childrenMap);
+  requireCount(issues, boxes, moov, "trak", 1, 2, childrenMap);
+  for (const track of directChildren(boxes, moov, childrenMap).filter((box) => box.type === "trak")) {
+    requireCount(issues, boxes, track, "tkhd", 1, 1, childrenMap);
+    requireCount(issues, boxes, track, "edts", 1, 1, childrenMap);
+    requireCount(issues, boxes, track, "mdia", 1, 1, childrenMap);
+    const trackChildren = directChildren(boxes, track, childrenMap);
+    const edts = trackChildren.find((box) => box.type === "edts");
+    const mdia = trackChildren.find((box) => box.type === "mdia");
+    requireCount(issues, boxes, edts, "elst", 1, 1, childrenMap);
+    requireCount(issues, boxes, mdia, "mdhd", 1, 1, childrenMap);
+    requireCount(issues, boxes, mdia, "hdlr", 1, 1, childrenMap);
+    requireCount(issues, boxes, mdia, "minf", 1, 1, childrenMap);
 
-    const minf = directChildren(boxes, mdia).find((box) => box.type === "minf");
-    const mediaHeaders = directChildren(boxes, minf).filter((box) =>
+    const minf = directChildren(boxes, mdia, childrenMap).find((box) => box.type === "minf");
+    const minfChildren = directChildren(boxes, minf, childrenMap);
+    const mediaHeaders = minfChildren.filter((box) =>
       ["vmhd", "smhd"].includes(box.type),
     );
     if (mediaHeaders.length !== 1) {
       issues.push(`${minf?.path || track.path} must contain exactly one normalized media header`);
     }
-    requireCount(issues, boxes, minf, "dinf", 1);
-    requireCount(issues, boxes, minf, "stbl", 1);
-    const dinf = directChildren(boxes, minf).find((box) => box.type === "dinf");
-    const stbl = directChildren(boxes, minf).find((box) => box.type === "stbl");
-    requireCount(issues, boxes, dinf, "dref", 1);
-    const dref = directChildren(boxes, dinf).find((box) => box.type === "dref");
-    requireCount(issues, boxes, dref, "url ", 1);
+    requireCount(issues, boxes, minf, "dinf", 1, 1, childrenMap);
+    requireCount(issues, boxes, minf, "stbl", 1, 1, childrenMap);
+    const dinf = minfChildren.find((box) => box.type === "dinf");
+    const stbl = minfChildren.find((box) => box.type === "stbl");
+    requireCount(issues, boxes, dinf, "dref", 1, 1, childrenMap);
+    const dref = directChildren(boxes, dinf, childrenMap).find((box) => box.type === "dref");
+    requireCount(issues, boxes, dref, "url ", 1, 1, childrenMap);
 
     for (const required of ["stsd", "stts", "stsc", "stsz"]) {
-      requireCount(issues, boxes, stbl, required, 1);
+      requireCount(issues, boxes, stbl, required, 1, 1, childrenMap);
     }
-    const chunkOffsets = directChildren(boxes, stbl).filter((box) =>
+    const stblChildren = directChildren(boxes, stbl, childrenMap);
+    const chunkOffsets = stblChildren.filter((box) =>
       ["stco", "co64"].includes(box.type),
     );
     if (chunkOffsets.length !== 1) {
       issues.push(`${stbl?.path || track.path} must contain exactly one stco or co64 box`);
     }
 
-    const stsd = directChildren(boxes, stbl).find((box) => box.type === "stsd");
-    const sampleEntry = directChildren(boxes, stsd)[0];
-    const actualOrder = directChildren(boxes, stbl).map((box) => box.type);
+    const stsd = stblChildren.find((box) => box.type === "stsd");
+    const sampleEntry = directChildren(boxes, stsd, childrenMap)[0];
+    const actualOrder = stblChildren.map((box) => box.type);
     const offsetType = chunkOffsets[0]?.type || "stco";
     const expectedOrder =
       sampleEntry?.type === "mp4a"
@@ -426,11 +449,11 @@ function validateMp4Structure(mp4) {
   }
   const videoEntry = videoEntries[0];
   for (const required of ["avcC", "colr", "pasp", "btrt"]) {
-    requireCount(issues, boxes, videoEntry, required, 1);
+    requireCount(issues, boxes, videoEntry, required, 1, 1, childrenMap);
   }
   if (audioEntries.length === 1) {
-    requireCount(issues, boxes, audioEntries[0], "esds", 1);
-    requireCount(issues, boxes, audioEntries[0], "btrt", 1);
+    requireCount(issues, boxes, audioEntries[0], "esds", 1, 1, childrenMap);
+    requireCount(issues, boxes, audioEntries[0], "btrt", 1, 1, childrenMap);
   }
 
   const finalTopLevelBox = topLevel.at(-1);
@@ -510,60 +533,57 @@ function validateAacTrackBitstream(issues, mp4, trackInfo) {
   }
 }
 
-function pushCoverageIssue(issues, message) {
-  const existing = issues.filter((issue) => /mdat coverage|unreferenced mdat|overlaps/.test(issue));
-  if (existing.length < MAX_MEDIA_COVERAGE_ISSUES) issues.push(message);
-}
-
 function validateMdatSampleCoverage(issues, mdat, trackSamples) {
   if (!mdat) {
     issues.push("mdat box is missing");
     return;
   }
 
+  const mdatStart = mdat.payloadOffset;
+  const mdatEnd = mdat.offset + mdat.size;
   const ranges = [];
   for (const trackInfo of trackSamples) {
+    const trackPath = trackInfo.track.path;
     for (const sample of trackInfo.samples) {
       if (sample.size <= 0) continue;
       const start = sample.offset;
-      const end = sample.offset + sample.size;
-      if (start >= mdat.payloadOffset && end <= mdat.offset + mdat.size) {
-        ranges.push({
-          start,
-          end,
-          label: `${trackInfo.track.path} sample ${sample.index}`,
-        });
+      const end = start + sample.size;
+      if (start >= mdatStart && end <= mdatEnd) {
+        ranges.push({ start, end, trackPath, sampleIndex: sample.index });
       }
     }
   }
 
   ranges.sort((left, right) => left.start - right.start || left.end - right.end);
-  let cursor = mdat.payloadOffset;
+  let cursor = mdatStart;
+  let coverageIssues = 0;
   for (const range of ranges) {
     if (range.start < cursor) {
-      pushCoverageIssue(
-        issues,
-        `mdat coverage overlap: ${range.label} begins at byte ${range.start} before byte ${cursor}`,
-      );
+      if (coverageIssues < MAX_MEDIA_COVERAGE_ISSUES) {
+        issues.push(
+          `mdat coverage overlap: ${range.trackPath} sample ${range.sampleIndex} begins at byte ${range.start} before byte ${cursor}`,
+        );
+        coverageIssues += 1;
+      }
     } else if (range.start > cursor) {
-      pushCoverageIssue(
-        issues,
-        `unreferenced mdat bytes from byte ${cursor} to ${range.start - 1}`,
-      );
+      if (coverageIssues < MAX_MEDIA_COVERAGE_ISSUES) {
+        issues.push(`unreferenced mdat bytes from byte ${cursor} to ${range.start - 1}`);
+        coverageIssues += 1;
+      }
     }
     cursor = Math.max(cursor, range.end);
   }
 
-  const mdatEnd = mdat.offset + mdat.size;
-  if (cursor < mdatEnd) {
-    pushCoverageIssue(issues, `unreferenced mdat bytes from byte ${cursor} to ${mdatEnd - 1}`);
+  if (cursor < mdatEnd && coverageIssues < MAX_MEDIA_COVERAGE_ISSUES) {
+    issues.push(`unreferenced mdat bytes from byte ${cursor} to ${mdatEnd - 1}`);
   }
 }
 
 function validateMp4Bitstreams(mp4) {
   const issues = [];
   const { boxes, buffer } = mp4;
-  const mdat = directChildren(boxes).find((box) => box.type === "mdat");
+  const childrenMap = mp4.childrenMap || buildChildrenMap(boxes);
+  const mdat = directChildren(boxes, null, childrenMap).find((box) => box.type === "mdat");
   let trackSamples;
 
   try {
@@ -623,28 +643,23 @@ function readMediaHeaderTimes(buffer, box) {
 function inspectMp4(filePath) {
   const buffer = fs.readFileSync(filePath);
   const boxes = parseBoxes(buffer);
+  const childrenMap = buildChildrenMap(boxes);
   const timestamps = boxes
     .filter((box) => ["mvhd", "tkhd", "mdhd"].includes(box.type))
     .map((box) => ({ path: box.path, ...readMediaHeaderTimes(buffer, box) }))
     .filter((entry) => entry.creation !== undefined);
 
-  return { buffer, boxes, timestamps };
+  return { buffer, boxes, childrenMap, timestamps };
 }
 
-function removeMoovMetadataBoxes(filePath) {
-  const buffer = fs.readFileSync(filePath);
-  const topLevelBoxes = parseBoxes(buffer);
-  const moov = topLevelBoxes.find((box) => box.type === "moov" && !box.path.includes("."));
-  if (!moov) throw new Error("Cannot normalize MP4 without a moov box");
-  if (moov.headerSize !== 8) throw new Error("64-bit moov boxes are not supported");
-
+function stripForbiddenBoxesFromBuffer(buffer, moovBox) {
   const allMoovBoxes = parseBoxes(
     buffer,
-    moov.payloadOffset,
-    moov.offset + moov.size,
+    moovBox.payloadOffset,
+    moovBox.offset + moovBox.size,
     "moov",
-    moov.offset,
-    "moov"
+    moovBox.offset,
+    "moov",
   );
 
   const FORBIDDEN_BOXES = new Set(["udta", "uuid", "meta", "ilst", "keys"]);
@@ -660,20 +675,20 @@ function removeMoovMetadataBoxes(filePath) {
     }
   }
 
-  if (removable.length === 0) return;
+  if (removable.length === 0) return null;
 
   const sizeAdjustments = new Map();
   for (const box of removable) {
-    for (const ancestor of [moov, ...allMoovBoxes]) {
+    for (const ancestor of [moovBox, ...allMoovBoxes]) {
       if (
         ancestor.offset <= box.offset &&
-        (ancestor.offset + ancestor.size) >= (box.offset + box.size) &&
+        ancestor.offset + ancestor.size >= box.offset + box.size &&
         ancestor.offset !== box.offset
       ) {
         if (ancestor.headerSize !== 8) throw new Error("64-bit nested boxes are not supported");
         sizeAdjustments.set(
           ancestor.offset,
-          (sizeAdjustments.get(ancestor.offset) || 0) + box.size
+          (sizeAdjustments.get(ancestor.offset) || 0) + box.size,
         );
       }
     }
@@ -691,8 +706,82 @@ function removeMoovMetadataBoxes(filePath) {
     cursor = box.offset + box.size;
   }
   chunks.push(buffer.subarray(cursor));
+  return Buffer.concat(chunks);
+}
 
-  fs.writeFileSync(filePath, Buffer.concat(chunks));
+function findTopLevelMoovInFile(fd, fileSize) {
+  const headerBuf = Buffer.allocUnsafe(16);
+  let offset = 0;
+  while (offset + 8 <= fileSize) {
+    const bytesToRead = Math.min(16, fileSize - offset);
+    fs.readSync(fd, headerBuf, 0, bytesToRead, offset);
+    let size = headerBuf.readUInt32BE(0);
+    const type = headerBuf.toString("latin1", 4, 8);
+    let headerSize = 8;
+
+    if (size === 1) {
+      if (bytesToRead < 16) throw new Error(`Invalid MP4 box ${type} at byte ${offset}`);
+      const largeSize = headerBuf.readBigUInt64BE(8);
+      if (largeSize > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error(`MP4 box ${type} is too large to inspect safely`);
+      }
+      size = Number(largeSize);
+      headerSize = 16;
+    } else if (size === 0) {
+      size = fileSize - offset;
+    }
+
+    if (size < headerSize || offset + size > fileSize) {
+      throw new Error(`Invalid MP4 box ${type} at byte ${offset}`);
+    }
+
+    if (type === "moov") {
+      return { offset, size, type, headerSize, payloadOffset: offset + headerSize };
+    }
+    offset += size;
+  }
+  return null;
+}
+
+function removeMoovMetadataBoxes(filePath) {
+  const fd = fs.openSync(filePath, "r+");
+  let fallbackToFull = false;
+  try {
+    const fileSize = fs.fstatSync(fd).size;
+    const moov = findTopLevelMoovInFile(fd, fileSize);
+    if (!moov) throw new Error("Cannot normalize MP4 without a moov box");
+    if (moov.headerSize !== 8) throw new Error("64-bit moov boxes are not supported");
+
+    if (moov.offset + moov.size === fileSize) {
+      const moovBuf = Buffer.allocUnsafe(moov.size);
+      fs.readSync(fd, moovBuf, 0, moov.size, moov.offset);
+      const localMoov = {
+        offset: 0,
+        size: moov.size,
+        type: "moov",
+        headerSize: 8,
+        payloadOffset: 8,
+      };
+      const stripped = stripForbiddenBoxesFromBuffer(moovBuf, localMoov);
+      if (!stripped) return;
+      fs.writeSync(fd, stripped, 0, stripped.length, moov.offset);
+      fs.ftruncateSync(fd, moov.offset + stripped.length);
+      return;
+    }
+    fallbackToFull = true;
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  if (fallbackToFull) {
+    const buffer = fs.readFileSync(filePath);
+    const topLevelBoxes = parseBoxes(buffer);
+    const moov = topLevelBoxes.find((box) => box.type === "moov" && !box.path.includes("."));
+    if (!moov) throw new Error("Cannot normalize MP4 without a moov box");
+    if (moov.headerSize !== 8) throw new Error("64-bit moov boxes are not supported");
+    const stripped = stripForbiddenBoxesFromBuffer(buffer, moov);
+    if (stripped) fs.writeFileSync(filePath, stripped);
+  }
 }
 
 module.exports = {

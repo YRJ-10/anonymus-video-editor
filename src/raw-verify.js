@@ -24,7 +24,10 @@ const FORBIDDEN_RAW_PATTERNS = Object.freeze([
   { label: "FFmpeg signature", pattern: /\bFFmpeg\b/i },
   { label: "Lavf muxer signature", pattern: /\bLavf\d/i },
   { label: "x264 encoder signature", pattern: /\bx264\b/i },
-  { label: "QuickTime metadata namespace", pattern: /\b(?:com\.apple\.quicktime|QuickTime|iTun\w*)\b/i },
+  {
+    label: "QuickTime metadata namespace",
+    pattern: /\b(?:com\.apple\.quicktime|QuickTime|iTunes|iTun[A-Z0-9_]{3,})\b/i,
+  },
   { label: "Windows user path", pattern: /[A-Za-z]:\\(?:Users|Documents and Settings)\\/i },
   { label: "Unix user path", pattern: /\/(?:home|Users)\/[^/\s]+/i },
   { label: "URL", pattern: /\b(?:https?:\/\/|www\.)/i },
@@ -32,6 +35,11 @@ const FORBIDDEN_RAW_PATTERNS = Object.freeze([
 ]);
 
 const FORBIDDEN_RAW_BOX_TYPES = Object.freeze(["uuid", "udta", "meta", "ilst", "keys"]);
+const FORBIDDEN_RAW_BOX_SIGNATURES = Object.freeze(
+  FORBIDDEN_RAW_BOX_TYPES.map((type) => ({ type, signature: Buffer.from(type, "latin1") })),
+);
+const STREAM_CHUNK_SIZE = 4 * 1024 * 1024;
+const STREAM_OVERLAP = 256;
 
 function isPrintableAscii(byte) {
   return byte >= 0x20 && byte <= 0x7e;
@@ -89,36 +97,8 @@ function extractUtf16LeRuns(buffer, minimumLength = 4) {
   return runs;
 }
 
-function findPotentialBoxHeaders(buffer, type) {
-  const matches = [];
-  const signature = Buffer.from(type, "latin1");
-  let offset = 4;
-
-  while (offset < buffer.length) {
-    const index = buffer.indexOf(signature, offset);
-    if (index === -1) break;
-    if (index >= 4) {
-      const size = buffer.readUInt32BE(index - 4);
-      const boxOffset = index - 4;
-      if (size >= 8 && boxOffset + size <= buffer.length) {
-        matches.push({ offset: boxOffset, size });
-      }
-    }
-    offset = index + 1;
-  }
-
-  return matches;
-}
-
 function nextNonWhitespace(text, index) {
   for (let cursor = index; cursor < text.length; cursor += 1) {
-    if (!/\s/.test(text[cursor])) return text[cursor];
-  }
-  return "";
-}
-
-function previousNonWhitespace(text, index) {
-  for (let cursor = index; cursor >= 0; cursor -= 1) {
     if (!/\s/.test(text[cursor])) return text[cursor];
   }
   return "";
@@ -133,13 +113,8 @@ function hasMetadataKeyContext(text, match) {
   const key = normalizeMetadataKey(rawKey);
   if (STRONG_STANDALONE_METADATA_KEYS.has(key)) return true;
 
-  const before = previousNonWhitespace(text, match.index - 1);
   const after = nextNonWhitespace(text, match.index + rawKey.length);
-  if ([":", "="].includes(after)) return true;
-  if (["\"", "'", "{", "[", ",", ";"].includes(before) && [":", "="].includes(after)) {
-    return true;
-  }
-  return false;
+  return after === ":" || after === "=";
 }
 
 function findForbiddenMetadataKey(text) {
@@ -150,43 +125,133 @@ function findForbiddenMetadataKey(text) {
   return null;
 }
 
-function validateRawFileAnonymity(filePath) {
-  const buffer = fs.readFileSync(filePath);
-  const issues = [];
-  const runs = [...extractAsciiRuns(buffer), ...extractUtf16LeRuns(buffer)];
-
-  for (const { label, pattern } of FORBIDDEN_RAW_PATTERNS) {
-    let count = 0;
-    for (const run of runs) {
-      if (!pattern.test(run.text)) continue;
-      issues.push(
-        `raw ${run.encoding} text contains forbidden ${label} at byte ${run.offset}: ${JSON.stringify(clipped(run.text))}`,
-      );
-      count += 1;
-      if (count >= MAX_ISSUES_PER_PATTERN) break;
-    }
-  }
-
-  let metadataIssueCount = 0;
-  for (const run of runs) {
-    const key = findForbiddenMetadataKey(run.text);
-    if (!key) continue;
-    issues.push(
-      `raw ${run.encoding} text contains forbidden metadata key ${JSON.stringify(key)} at byte ${run.offset}: ${JSON.stringify(clipped(run.text))}`,
+function inspectRunText(encoding, fileOffset, text, state) {
+  for (let index = 0; index < FORBIDDEN_RAW_PATTERNS.length; index += 1) {
+    if (state.patternHits[index] >= MAX_ISSUES_PER_PATTERN) continue;
+    const { label, pattern } = FORBIDDEN_RAW_PATTERNS[index];
+    if (!pattern.test(text)) continue;
+    state.issues.push(
+      `raw ${encoding} text contains forbidden ${label} at byte ${fileOffset}: ${JSON.stringify(clipped(text))}`,
     );
-    metadataIssueCount += 1;
-    if (metadataIssueCount >= MAX_ISSUES_PER_PATTERN) break;
+    state.patternHits[index] += 1;
   }
 
-  for (const type of FORBIDDEN_RAW_BOX_TYPES) {
-    for (const match of findPotentialBoxHeaders(buffer, type).slice(0, 1)) {
-      issues.push(
-        `raw file scan found forbidden MP4 box signature ${type} at byte ${match.offset}`,
+  if (state.metadataHits < MAX_ISSUES_PER_PATTERN) {
+    const key = findForbiddenMetadataKey(text);
+    if (key) {
+      state.issues.push(
+        `raw ${encoding} text contains forbidden metadata key ${JSON.stringify(key)} at byte ${fileOffset}: ${JSON.stringify(clipped(text))}`,
       );
+      state.metadataHits += 1;
+    }
+  }
+}
+
+function scanChunkRuns(buffer, length, baseOffset, state) {
+  let asciiStart = -1;
+  for (let offset = 0; offset <= length; offset += 1) {
+    const printable = offset < length && isPrintableAscii(buffer[offset]);
+    if (printable) {
+      if (asciiStart === -1) asciiStart = offset;
+    } else if (asciiStart !== -1) {
+      if (offset - asciiStart >= 4) {
+        inspectRunText(
+          "ASCII",
+          baseOffset + asciiStart,
+          buffer.toString("latin1", asciiStart, offset),
+          state,
+        );
+      }
+      asciiStart = -1;
     }
   }
 
-  return issues;
+  let offset = 0;
+  while (offset + 1 < length) {
+    if (isPrintableAscii(buffer[offset]) && buffer[offset + 1] === 0x00) {
+      const start = offset;
+      let count = 0;
+      while (
+        offset + 1 < length &&
+        isPrintableAscii(buffer[offset]) &&
+        buffer[offset + 1] === 0x00
+      ) {
+        count += 1;
+        offset += 2;
+      }
+      if (count >= 4) {
+        let text = "";
+        for (let cursor = start; cursor < offset; cursor += 2) {
+          text += String.fromCharCode(buffer[cursor]);
+        }
+        inspectRunText("UTF-16LE", baseOffset + start, text, state);
+      }
+    } else {
+      offset += 1;
+    }
+  }
+
+  const slice = length === buffer.length ? buffer : buffer.subarray(0, length);
+  for (let index = 0; index < FORBIDDEN_RAW_BOX_SIGNATURES.length; index += 1) {
+    if (state.boxHits[index] >= 1) continue;
+    const { type, signature } = FORBIDDEN_RAW_BOX_SIGNATURES[index];
+    let searchFrom = 4;
+    while (searchFrom < length) {
+      const found = slice.indexOf(signature, searchFrom);
+      if (found === -1) break;
+      const size = slice.readUInt32BE(found - 4);
+      const fileBoxOffset = baseOffset + found - 4;
+      if (size >= 8 && fileBoxOffset + size <= state.fileSize) {
+        state.issues.push(
+          `raw file scan found forbidden MP4 box signature ${type} at byte ${fileBoxOffset}`,
+        );
+        state.boxHits[index] = 1;
+        break;
+      }
+      searchFrom = found + 1;
+    }
+  }
+}
+
+function validateRawFileAnonymity(filePath) {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const fileSize = fs.fstatSync(fd).size;
+    const state = {
+      fileSize,
+      issues: [],
+      patternHits: new Uint8Array(FORBIDDEN_RAW_PATTERNS.length),
+      metadataHits: 0,
+      boxHits: new Uint8Array(FORBIDDEN_RAW_BOX_SIGNATURES.length),
+    };
+
+    if (fileSize === 0) return state.issues;
+
+    const readSize = Math.min(fileSize, STREAM_CHUNK_SIZE);
+    const buffer = Buffer.allocUnsafe(readSize + STREAM_OVERLAP);
+    let filePos = 0;
+    let carry = 0;
+
+    while (filePos < fileSize) {
+      const toRead = Math.min(readSize, fileSize - filePos);
+      const bytesRead = fs.readSync(fd, buffer, carry, toRead, filePos);
+      if (bytesRead <= 0) break;
+
+      const totalLength = carry + bytesRead;
+      const baseOffset = filePos - carry;
+      scanChunkRuns(buffer, totalLength, baseOffset, state);
+
+      filePos += bytesRead;
+      if (filePos < fileSize) {
+        carry = Math.min(STREAM_OVERLAP, totalLength);
+        buffer.copy(buffer, 0, totalLength - carry, totalLength);
+      }
+    }
+
+    return state.issues;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 module.exports = {

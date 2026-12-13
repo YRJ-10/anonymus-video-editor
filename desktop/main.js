@@ -23,6 +23,7 @@ const {
 } = require("./media-policy");
 const { probeFile } = require("../src/probe");
 const {
+  normalizeProject,
   parseProject,
   serializeProject,
 } = require("./project-file");
@@ -219,16 +220,18 @@ async function pickMedia() {
       let dimensions = { width: 0, height: 0 };
       let hasAudio = false;
       let duration = null;
-      try {
-        const probe = await probeFile(filePath);
-        const visualStream = (probe.streams || []).find(
-          (stream) => stream.codec_type === "video",
-        );
-        dimensions = displayDimensions(visualStream);
-        hasAudio = (probe.streams || []).some((stream) => stream.codec_type === "audio");
-        duration = Number(probe.format?.duration);
-      } catch {
-        // The renderer can still load each selected file and inspect it locally.
+      if (type !== "image") {
+        try {
+          const probe = await probeFile(filePath);
+          const visualStream = (probe.streams || []).find(
+            (stream) => stream.codec_type === "video",
+          );
+          dimensions = displayDimensions(visualStream);
+          hasAudio = (probe.streams || []).some((stream) => stream.codec_type === "audio");
+          duration = Number(probe.format?.duration);
+        } catch {
+          // The renderer can still load each selected file and inspect it locally.
+        }
       }
       return Object.freeze({
         name: path.basename(filePath),
@@ -291,7 +294,7 @@ async function openProject() {
     const missing = !fs.existsSync(asset.path);
     if (missing) missingPaths.push(asset.path);
     let hasAudio = asset.hasAudio;
-    if (!missing && asset.type === "video") {
+    if (!missing && asset.type === "video" && !hasAudio) {
       try {
         const probe = await probeFile(asset.path);
         hasAudio = (probe.streams || []).some((stream) => stream.codec_type === "audio");
@@ -322,7 +325,7 @@ function defaultExportPath(project) {
 }
 
 async function exportVideo(_event, projectInput, options = {}) {
-  const project = parseProject(serializeProject(projectInput));
+  const project = normalizeProject(projectInput);
   const result = await dialog.showSaveDialog(mainWindow, {
     title: "Export anonymous video",
     buttonLabel: "Export 1080p",

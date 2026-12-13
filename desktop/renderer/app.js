@@ -345,16 +345,16 @@ function detectCanvasFromAsset(asset, record = true) {
 
 function captureEditingState() {
   return {
-    assets: structuredClone(state.assets),
-    tracks: structuredClone(state.tracks),
-    clips: structuredClone(state.clips),
+    assets: state.assets,
+    tracks: state.tracks,
+    clips: state.clips,
     activeTrackId: state.activeTrackId,
     selectedPath: state.selectedPath,
     selectedClipId: state.selectedClipId,
     playhead: state.playhead,
     pixelsPerSecond: state.pixelsPerSecond,
     timelinePreview: state.timelinePreview,
-    canvas: structuredClone(state.canvas),
+    canvas: state.canvas,
   };
 }
 
@@ -1171,19 +1171,24 @@ function renderAssets() {
       }
     });
 
-    document.addEventListener("click", (e) => {
-      if (!menuContainer.contains(e.target)) {
-        dropdown.classList.add("hidden");
-        subMenu.style.display = "none";
-      }
-    });
-
     menuContainer.append(menuBtn, dropdown);
     card.append(mainArea, menuContainer);
 
     elements.assetList.append(card);
   }
 }
+
+document.addEventListener("click", (e) => {
+  for (const dropdown of elements.assetList.querySelectorAll(
+    ".asset-dropdown:not(.hidden)",
+  )) {
+    if (!dropdown.parentElement?.contains(e.target)) {
+      dropdown.classList.add("hidden");
+      const subMenu = dropdown.querySelector(".asset-submenu");
+      if (subMenu) subMenu.style.display = "none";
+    }
+  }
+});
 
 function playbackElement() {
   if (elements.video.classList.contains("visible")) return elements.video;
@@ -1224,11 +1229,6 @@ function updatePlayback(media = playbackElement()) {
   elements.play.textContent = media.paused ? "▶" : "❚❚";
 }
 
-document.addEventListener("fullscreenchange", () => {
-  const isFullscreen = document.fullscreenElement !== null;
-  elements.fullscreenControls.classList.toggle("hidden", !isFullscreen);
-});
-
 elements.fullscreenProgress.addEventListener("input", () => {
   const duration = projectDuration();
   const time = Number(elements.fullscreenProgress.value) * duration;
@@ -1248,31 +1248,6 @@ function applyPendingVideoSeek() {
   }
   state.pendingVideoSeek = null;
   updatePlayback();
-}
-
-function continueTimelinePlaybackAt(boundary) {
-  if (!state.timelinePreview) return false;
-  const nextClips = Timeline.findClipsAt(state.clips, boundary + 0.0001);
-  const hasPlayableClip = nextClips.some((clip) =>
-    ["video", "audio"].includes(clip.type),
-  );
-  if (!hasPlayableClip) return false;
-
-  state.playhead = boundary;
-  renderComposition();
-  const media = playbackElement();
-  if (!media) return false;
-
-  const resume = async () => {
-    try {
-      await media.play();
-    } catch (error) {
-      showStatus(error.message || "Could not continue timeline playback", true);
-    }
-  };
-  if (media.readyState >= 1) resume();
-  else media.addEventListener("loadedmetadata", resume, { once: true });
-  return true;
 }
 
 function selectAsset(asset, options = {}) {
@@ -1349,9 +1324,9 @@ function selectAsset(asset, options = {}) {
     state.baseClipId = null;
     state.compositionSignature = "";
     elements.overlayStage.replaceChildren();
+    renderAssets();
   }
   updateAddToTimelineButton();
-  renderAssets();
   applyPendingVideoSeek();
 }
 
@@ -1417,11 +1392,9 @@ async function addMedia() {
   }
 }
 
-function addSelectedAssetToTimeline() {
-  const asset = selectedAsset();
+function insertAssetToTrack(asset, trackId) {
   if (!asset || !Number.isFinite(asset.duration)) return;
-  const track =
-    asset.type === "audio" ? ensureAudioTrack() : targetVideoTrack();
+  const track = state.tracks.find((candidate) => candidate.id === trackId);
   if (!track) return;
 
   const clip =
@@ -1447,6 +1420,15 @@ function addSelectedAssetToTimeline() {
   renderComposition();
   ensurePlayheadVisible();
   commitEdit();
+}
+
+function addSelectedAssetToTimeline() {
+  const asset = selectedAsset();
+  if (!asset || !Number.isFinite(asset.duration)) return;
+  const track =
+    asset.type === "audio" ? ensureAudioTrack() : targetVideoTrack();
+  if (!track) return;
+  insertAssetToTrack(asset, track.id);
 }
 
 function rulerStep() {
@@ -1933,7 +1915,6 @@ function resizeTimeline(event) {
     maximum,
   );
   elements.editorArea.style.setProperty("--timeline-height", `${height}px`);
-  renderTimeline();
   updateCanvasSurface();
 }
 
@@ -2056,14 +2037,6 @@ function overlayVideos() {
 
 function pauseOverlayVideos() {
   for (const video of overlayVideos()) video.pause();
-}
-
-function clearOverlayVideos() {
-  for (const video of overlayVideos()) {
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
-  }
 }
 
 async function playOverlayVideos() {
@@ -3483,7 +3456,6 @@ function timelinePlaybackLoop(now) {
   } else {
     state.playhead += delta;
   }
-  syncCompositionDuringPlayback();
 
   const maxTime = Math.max(0, ...state.clips.map(Timeline.clipEnd));
   if (state.playhead >= maxTime) {
@@ -3668,14 +3640,27 @@ elements.playhead.addEventListener("pointerdown", (event) => {
   renderTimeline();
 });
 
-document.addEventListener("pointermove", (event) => {
+let pointerMoveFrame = 0;
+let pendingPointerEvent = null;
+
+function flushPointerMove() {
+  pointerMoveFrame = 0;
+  const event = pendingPointerEvent;
+  pendingPointerEvent = null;
+  if (!event) return;
   handleTimelinePointerMove(event);
   updateTextPosition(event);
   updateBlurTransform(event);
   updateMediaTransform(event);
   resizeTimeline(event);
-});
-document.addEventListener("pointerup", () => {
+}
+
+function finishPointerInteractions() {
+  if (pointerMoveFrame) {
+    cancelAnimationFrame(pointerMoveFrame);
+    pointerMoveFrame = 0;
+  }
+  pendingPointerEvent = null;
   endTimelineDrag();
   endBlurTransform();
   endMediaTransform();
@@ -3683,16 +3668,26 @@ document.addEventListener("pointerup", () => {
   const movedText = Boolean(state.textDrag);
   state.textDrag = null;
   if (movedText) commitEdit();
+}
+
+document.addEventListener("pointermove", (event) => {
+  if (
+    !state.timelineDrag &&
+    !state.textDrag &&
+    !state.blurDrag &&
+    !state.mediaTransformDrag &&
+    !state.timelineResizeDrag
+  ) {
+    return;
+  }
+  if (state.timelineDrag) event.preventDefault();
+  pendingPointerEvent = event;
+  if (!pointerMoveFrame) {
+    pointerMoveFrame = requestAnimationFrame(flushPointerMove);
+  }
 });
-document.addEventListener("pointercancel", () => {
-  endTimelineDrag();
-  endBlurTransform();
-  endMediaTransform();
-  endTimelineResize();
-  const movedText = Boolean(state.textDrag);
-  state.textDrag = null;
-  if (movedText) commitEdit();
-});
+document.addEventListener("pointerup", finishPointerInteractions);
+document.addEventListener("pointercancel", finishPointerInteractions);
 
 elements.splitClip.addEventListener("click", splitAtPlayhead);
 elements.deleteClip.addEventListener("click", deleteSelectedClip);

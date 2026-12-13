@@ -33,6 +33,10 @@
     "appId": "com.anoneditor.desktop",
     "productName": "Anon Editor",
     "asar": true,
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US"
+    ],
     "files": [
       "desktop/**/*",
       "src/**/*",

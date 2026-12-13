@@ -25,7 +25,7 @@
   function commit(history, nextState) {
     const next = clone(nextState);
     if (same(history.present, next)) return history;
-    const past = [...history.past, clone(history.present)];
+    const past = [...history.past, history.present];
     if (past.length > history.limit) past.splice(0, past.length - history.limit);
     return { ...history, past, present: next, future: [] };
   }
@@ -37,8 +37,8 @@
     return {
       ...history,
       past,
-      present: clone(present),
-      future: [clone(history.present), ...history.future],
+      present,
+      future: [history.present, ...history.future],
     };
   }
 
@@ -47,8 +47,8 @@
     const [present, ...future] = history.future;
     return {
       ...history,
-      past: [...history.past, clone(history.present)],
-      present: clone(present),
+      past: [...history.past, history.present],
+      present,
       future,
     };
   }

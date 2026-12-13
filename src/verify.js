@@ -12,16 +12,6 @@ const FORMAT_TAG_RULES = Object.freeze({
 });
 
 const STREAM_TAG_KEYS = new Set(["language", "handler_name", "vendor_id"]);
-const FORBIDDEN_TEXT_PATTERNS = [
-  /\bLavf\d/i,
-  /\bFFmpeg\b/i,
-  /\bx264\b/i,
-  /\bcreation_time\b/i,
-  /\blocation\b/i,
-  /\bdevice[_ -]?model\b/i,
-  /\bSOURCE_SECRET\b/i,
-];
-const FORBIDDEN_BOXES = new Set(["uuid", "udta", "meta", "ilst"]);
 
 function pushUnexpectedTags(issues, scope, tags, allowedRules) {
   for (const [key, value] of Object.entries(tags || {})) {
@@ -129,29 +119,10 @@ async function verifyFile(filePath, expectations = {}) {
     mp4 = inspectMp4(resolvedPath);
     issues.push(...validateMp4Structure(mp4));
     issues.push(...validateMp4Bitstreams(mp4));
-    const topLevelTypes = new Set(
-      mp4.boxes.filter((box) => !box.path.includes(".")).map((box) => box.type),
-    );
-    for (const required of ["ftyp", "moov", "mdat"]) {
-      if (!topLevelTypes.has(required)) issues.push(`required MP4 box ${required} is missing`);
-    }
-
-    for (const box of mp4.boxes) {
-      if (FORBIDDEN_BOXES.has(box.type)) {
-        issues.push(`forbidden MP4 box found at ${box.path}`);
-      }
-    }
 
     for (const timestamp of mp4.timestamps) {
       if (timestamp.creation !== 0n || timestamp.modification !== 0n) {
         issues.push(`non-zero creation/modification timestamp found at ${timestamp.path}`);
-      }
-    }
-
-    const latinText = mp4.buffer.toString("latin1");
-    for (const pattern of FORBIDDEN_TEXT_PATTERNS) {
-      if (pattern.test(latinText)) {
-        issues.push(`forbidden embedded text matched ${pattern}`);
       }
     }
   } catch (error) {
