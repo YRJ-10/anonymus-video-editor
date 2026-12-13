@@ -60,6 +60,7 @@ const elements = {
   cancelColor: document.querySelector("#cancel-color"),
   resetColor: document.querySelector("#reset-color"),
   addMedia: document.querySelector("#add-media"),
+  mediaPanel: document.querySelector(".media-panel"),
   addToTimeline: document.querySelector("#add-to-timeline"),
   addText: document.querySelector("#add-text"),
   importSrt: document.querySelector("#import-srt"),
@@ -112,6 +113,7 @@ const elements = {
   trackLabelList: document.querySelector("#track-label-list"),
   trackLanes: document.querySelector("#track-lanes"),
   playhead: document.querySelector("#playhead"),
+  timelineDropIndicator: document.querySelector("#timeline-drop-indicator"),
   textDialog: document.querySelector("#text-dialog"),
   textForm: document.querySelector("#text-form"),
   textDialogTitle: document.querySelector("#text-dialog-title"),
@@ -155,6 +157,7 @@ const state = {
   pixelsPerSecond: 90,
   timelineDrag: null,
   trackDrag: null,
+  assetDragPath: null,
   suppressTrackClick: false,
   timelineResizeDrag: null,
   timelineSnapEnabled: true,
@@ -1065,6 +1068,27 @@ function renderAssets() {
     const card = document.createElement("div");
     card.className = "asset-card";
     card.classList.toggle("selected", asset.path === state.selectedPath);
+    const canDragAsset = !asset.missing && Number.isFinite(asset.duration);
+    card.draggable = canDragAsset;
+    if (canDragAsset) {
+      card.title = "Drag to timeline or click to preview";
+      card.addEventListener("dragstart", (event) => {
+        if (event.target.closest(".asset-menu-container")) {
+          event.preventDefault();
+          return;
+        }
+        closeAssetDropdowns();
+        state.assetDragPath = asset.path;
+        card.classList.add("dragging-asset");
+        event.dataTransfer.effectAllowed = "copy";
+        event.dataTransfer.setData("text/plain", asset.path);
+      });
+      card.addEventListener("dragend", () => {
+        card.classList.remove("dragging-asset");
+        state.assetDragPath = null;
+        clearTimelineDropFeedback();
+      });
+    }
 
     const mainArea = document.createElement("div");
     mainArea.className = "asset-main-area";
@@ -1369,86 +1393,131 @@ function selectAsset(asset, options = {}) {
   applyPendingVideoSeek();
 }
 
+function ingestMediaItems(pickedItems, skippedCount = 0) {
+  if (pickedItems.length === 0) {
+    if (skippedCount > 0) {
+      showStatus("Only video, photo, and audio files are supported", true);
+    }
+    return;
+  }
+
+  let selected = null;
+  let changed = false;
+  let addedCount = 0;
+  for (const picked of pickedItems) {
+    let asset = state.assets.find((item) => item.path === picked.path);
+    if (!asset) {
+      asset = {
+        ...picked,
+        duration:
+          picked.type === "image"
+            ? 5
+            : Number.isFinite(picked.duration)
+              ? picked.duration
+              : null,
+      };
+      state.assets.push(asset);
+      changed = true;
+      addedCount += 1;
+    } else {
+      if (!asset.width && picked.width) {
+        asset.width = picked.width;
+        asset.height = picked.height;
+        changed = true;
+      }
+      if (picked.hasAudio && !asset.hasAudio) {
+        asset.hasAudio = true;
+        changed = true;
+      }
+      if (
+        !Number.isFinite(asset.duration) &&
+        Number.isFinite(picked.duration)
+      ) {
+        asset.duration = picked.duration;
+        changed = true;
+      }
+    }
+    selected ||= asset;
+  }
+
+  const detectedCanvas = detectCanvasFromAsset(selected, false);
+  state.selectedClipId = null;
+  state.timelinePreview = false;
+  selectAsset(selected);
+  renderTimeline();
+  if (changed || detectedCanvas) commitEdit();
+
+  if (addedCount > 0) {
+    const skippedNote =
+      skippedCount > 0 ? ` (${skippedCount} unsupported skipped)` : "";
+    showStatus(
+      `${addedCount} media file${addedCount === 1 ? "" : "s"} added${skippedNote}`,
+    );
+  } else {
+    showStatus("Selected media already exists in this project");
+  }
+}
+
 async function addMedia() {
   elements.addMedia.disabled = true;
   try {
     const result = await window.anonEditor.pickMedia();
     const pickedItems = Array.isArray(result) ? result : result ? [result] : [];
-    if (pickedItems.length === 0) return;
-
-    let selected = null;
-    let changed = false;
-    let addedCount = 0;
-    for (const picked of pickedItems) {
-      let asset = state.assets.find((item) => item.path === picked.path);
-      if (!asset) {
-        asset = {
-          ...picked,
-          duration:
-            picked.type === "image"
-              ? 5
-              : Number.isFinite(picked.duration)
-                ? picked.duration
-                : null,
-        };
-        state.assets.push(asset);
-        changed = true;
-        addedCount += 1;
-      } else {
-        if (!asset.width && picked.width) {
-          asset.width = picked.width;
-          asset.height = picked.height;
-          changed = true;
-        }
-        if (picked.hasAudio && !asset.hasAudio) {
-          asset.hasAudio = true;
-          changed = true;
-        }
-        if (
-          !Number.isFinite(asset.duration) &&
-          Number.isFinite(picked.duration)
-        ) {
-          asset.duration = picked.duration;
-          changed = true;
-        }
-      }
-      selected ||= asset;
-    }
-
-    const detectedCanvas = detectCanvasFromAsset(selected, false);
-    state.selectedClipId = null;
-    state.timelinePreview = false;
-    selectAsset(selected);
-    renderTimeline();
-    if (changed || detectedCanvas) commitEdit();
-    showStatus(
-      addedCount > 0
-        ? `${addedCount} media file${addedCount === 1 ? "" : "s"} added`
-        : "Selected media already exists in this project",
-    );
+    ingestMediaItems(pickedItems);
   } finally {
     elements.addMedia.disabled = false;
   }
 }
 
-function insertAssetToTrack(asset, trackId) {
+function isExternalFileDrag(event) {
+  return (
+    !state.assetDragPath &&
+    Array.from(event.dataTransfer?.types || []).includes("Files")
+  );
+}
+
+async function handleExternalMediaDrop(files) {
+  const fileList = Array.from(files || []);
+  if (fileList.length === 0) return;
+  elements.addMedia.disabled = true;
+  try {
+    const result = await window.anonEditor.importMediaFiles(fileList);
+    if (!result) return;
+    ingestMediaItems(result.media || [], result.skipped || 0);
+  } catch (error) {
+    showStatus(`Could not import dropped files: ${error.message}`, true);
+  } finally {
+    elements.addMedia.disabled = false;
+  }
+}
+
+function insertAssetToTrack(asset, trackId, startTime = null) {
   if (!asset || !Number.isFinite(asset.duration)) return;
   const track = state.tracks.find((candidate) => candidate.id === trackId);
   if (!track) return;
 
+  const explicitStart = Number.isFinite(startTime)
+    ? Math.max(0, startTime)
+    : null;
   const clip =
     asset.type === "audio"
       ? Timeline.createAudioAssetClip({
           id: crypto.randomUUID(),
           asset,
+          start: explicitStart ?? 0,
           trackId: track.id,
         })
       : Timeline.createClip({
           id: crypto.randomUUID(),
           asset,
+          start: explicitStart ?? 0,
           trackId: track.id,
         });
-  state.clips = Timeline.appendClip(state.clips, clip);
+  if (explicitStart === null) {
+    state.clips = Timeline.appendClip(state.clips, clip);
+  } else {
+    state.clips = Timeline.enforceMagneticV1([...state.clips, clip]);
+  }
   state.activeTrackId = track.id;
   state.selectedClipId = clip.id;
   state.timelinePreview = true;
@@ -1459,6 +1528,115 @@ function insertAssetToTrack(asset, trackId) {
   renderComposition();
   ensurePlayheadVisible();
   commitEdit();
+}
+
+function nextVideoTrackName() {
+  const number =
+    Math.max(
+      1,
+      ...state.tracks
+        .filter((candidate) => trackKind(candidate.id) === "video")
+        .map((candidate) => trackNumber(candidate.id)),
+    ) + 1;
+  return `V${number}`;
+}
+
+function resolveAssetDropTarget(asset, event) {
+  const rawTime = timelineTimeFromPointer(event);
+  const dropTime = state.timelineSnapEnabled
+    ? Timeline.smartSnapTime(
+        rawTime,
+        state.pixelsPerSecond,
+        state.clips,
+        state.playhead,
+      )
+    : rawTime;
+  const lane = document
+    .elementFromPoint(event.clientX, event.clientY)
+    ?.closest(".track-lane");
+  const laneTrackId = lane?.dataset.trackId || null;
+
+  if (asset.type === "audio") {
+    if (laneTrackId && trackKind(laneTrackId) === "audio") {
+      const track = state.tracks.find((t) => t.id === laneTrackId);
+      return {
+        trackId: laneTrackId,
+        create: null,
+        label: track?.name || laneTrackId.toUpperCase(),
+        time: dropTime,
+      };
+    }
+    const existingAudio = state.tracks.find(
+      (t) => trackKind(t.id) === "audio",
+    );
+    if (existingAudio) {
+      return {
+        trackId: existingAudio.id,
+        create: null,
+        label: existingAudio.name,
+        time: dropTime,
+      };
+    }
+    return {
+      trackId: null,
+      create: "audio",
+      label: "+ A1",
+      time: dropTime,
+    };
+  }
+
+  if (laneTrackId && trackKind(laneTrackId) === "video") {
+    const track = state.tracks.find((t) => t.id === laneTrackId);
+    return {
+      trackId: laneTrackId,
+      create: null,
+      label: track?.name || laneTrackId.toUpperCase(),
+      time: dropTime,
+    };
+  }
+
+  const v1 = state.tracks.find((t) => t.id === "v1");
+  if (v1 && !hasClipsOnTrack("v1")) {
+    return {
+      trackId: "v1",
+      create: null,
+      label: "V1",
+      time: dropTime,
+    };
+  }
+
+  return {
+    trackId: null,
+    create: "video",
+    label: `+ ${nextVideoTrackName()}`,
+    time: dropTime,
+  };
+}
+
+function clearTimelineDropFeedback() {
+  for (const lane of elements.trackLanes.querySelectorAll(
+    ".track-lane.drop-target",
+  )) {
+    lane.classList.remove("drop-target");
+  }
+  elements.timelineScroll.classList.remove("drop-new-track");
+  elements.timelineDropIndicator.hidden = true;
+}
+
+function updateTimelineDropFeedback(target) {
+  clearTimelineDropFeedback();
+  if (target.trackId) {
+    const lane = elements.trackLanes.querySelector(
+      `[data-track-id="${target.trackId}"]`,
+    );
+    lane?.classList.add("drop-target");
+  } else {
+    elements.timelineScroll.classList.add("drop-new-track");
+  }
+  elements.timelineDropIndicator.hidden = false;
+  elements.timelineDropIndicator.style.left = `${target.time * state.pixelsPerSecond}px`;
+  elements.timelineDropIndicator.firstElementChild.textContent =
+    `${target.label} · ${formatTimelineTime(target.time)}`;
 }
 
 function addSelectedAssetToTimeline() {
@@ -3944,6 +4122,50 @@ elements.timelineScroll.addEventListener("scroll", () => {
   );
 });
 
+elements.timelineScroll.addEventListener("dragover", (event) => {
+  if (!state.assetDragPath) return;
+  const asset = state.assets.find((item) => item.path === state.assetDragPath);
+  if (!asset || asset.missing || !Number.isFinite(asset.duration)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+  const target = resolveAssetDropTarget(asset, event);
+  updateTimelineDropFeedback(target);
+});
+
+elements.timelineScroll.addEventListener("dragleave", (event) => {
+  if (!state.assetDragPath) return;
+  if (!elements.timelineScroll.contains(event.relatedTarget)) {
+    clearTimelineDropFeedback();
+  }
+});
+
+elements.timelineScroll.addEventListener("drop", (event) => {
+  if (!state.assetDragPath) return;
+  event.preventDefault();
+  const assetPath = state.assetDragPath;
+  state.assetDragPath = null;
+  clearTimelineDropFeedback();
+
+  const asset = state.assets.find((item) => item.path === assetPath);
+  if (!asset || asset.missing || !Number.isFinite(asset.duration)) return;
+
+  const target = resolveAssetDropTarget(asset, event);
+  let destinationTrackId = target.trackId;
+  if (!destinationTrackId) {
+    const created =
+      target.create === "audio" ? ensureAudioTrack() : addTrack(false);
+    destinationTrackId = created.id;
+  }
+
+  insertAssetToTrack(asset, destinationTrackId, target.time);
+  const trackName =
+    state.tracks.find((t) => t.id === destinationTrackId)?.name ||
+    destinationTrackId.toUpperCase();
+  showStatus(
+    `Added to ${trackName} at ${formatTimelineTime(state.playhead)}`,
+  );
+});
+
 elements.timelineResizer.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
   event.preventDefault();
@@ -4015,6 +4237,38 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     deleteSelectedClip();
   }
+});
+
+window.addEventListener("dragover", (event) => {
+  if (isExternalFileDrag(event)) event.preventDefault();
+});
+
+window.addEventListener("drop", (event) => {
+  if (isExternalFileDrag(event)) {
+    event.preventDefault();
+    elements.mediaPanel.classList.remove("drop-files-active");
+  }
+});
+
+elements.mediaPanel.addEventListener("dragover", (event) => {
+  if (!isExternalFileDrag(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+  elements.mediaPanel.classList.add("drop-files-active");
+});
+
+elements.mediaPanel.addEventListener("dragleave", (event) => {
+  if (!elements.mediaPanel.contains(event.relatedTarget)) {
+    elements.mediaPanel.classList.remove("drop-files-active");
+  }
+});
+
+elements.mediaPanel.addEventListener("drop", (event) => {
+  if (!isExternalFileDrag(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  elements.mediaPanel.classList.remove("drop-files-active");
+  handleExternalMediaDrop(event.dataTransfer?.files);
 });
 
 window.addEventListener("resize", () => {

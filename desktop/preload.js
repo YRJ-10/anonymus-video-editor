@@ -1,6 +1,6 @@
 "use strict";
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 function subscribe(channel, callback) {
   const listener = (_event, ...args) => callback(...args);
@@ -12,6 +12,18 @@ contextBridge.exposeInMainWorld(
   "anonEditor",
   Object.freeze({
     pickMedia: () => ipcRenderer.invoke("media:pick"),
+    importMediaFiles: (files) => {
+      const paths = Array.from(files || [])
+        .map((file) => {
+          try {
+            return webUtils.getPathForFile(file);
+          } catch {
+            return "";
+          }
+        })
+        .filter(Boolean);
+      return ipcRenderer.invoke("media:import-paths", paths);
+    },
     pickSubtitle: () => ipcRenderer.invoke("subtitle:pick"),
     newProject: () => ipcRenderer.invoke("project:new"),
     saveProject: (project) => ipcRenderer.invoke("project:save", project),

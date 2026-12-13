@@ -166,6 +166,12 @@ button {
   padding: 18px 14px;
   border-right: 1px solid #292b31;
   background: #15161a;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+
+.media-panel.drop-files-active {
+  background: #1d1b2f;
+  box-shadow: inset 0 0 0 2px #7c6cff;
 }
 
 .media-actions {
@@ -232,6 +238,15 @@ button {
   border-radius: 8px;
   background: #1b1c21;
   text-align: left;
+}
+
+.asset-card[draggable="true"] {
+  cursor: grab;
+}
+
+.asset-card.dragging-asset {
+  opacity: 0.5;
+  cursor: grabbing;
 }
 
 .asset-main-area {
@@ -1469,6 +1484,40 @@ kbd {
 
 .clip-handle.right::after {
   right: 2px;
+}
+
+.track-lane.drop-target {
+  box-shadow: inset 0 0 0 2px #7c6cff;
+  background-color: rgba(124, 108, 255, 0.08);
+}
+
+.timeline-scroll.drop-new-track {
+  box-shadow: inset 0 0 0 2px rgba(124, 108, 255, 0.55);
+}
+
+.timeline-drop-indicator {
+  position: absolute;
+  z-index: 35;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #8a7bff;
+  pointer-events: none;
+}
+
+.timeline-drop-indicator span {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  padding: 2px 7px;
+  border: 1px solid #8a7bff;
+  border-radius: 999px;
+  background: #231f3b;
+  color: #ece9ff;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
 }
 
 .playhead {

@@ -183,37 +183,23 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
 }
 
-async function pickMedia() {
-  const result = await dialog.showOpenDialog(mainWindow, {
-    title: "Add media",
-    buttonLabel: "Add to project",
-    properties: ["openFile", "multiSelections"],
-    filters: [
-      {
-        name: "Video, photos, and audio",
-        extensions: [
-          ...extensionList(VIDEO_EXTENSIONS),
-          ...extensionList(IMAGE_EXTENSIONS),
-          ...extensionList(AUDIO_EXTENSIONS),
-        ],
-      },
-      { name: "Video", extensions: extensionList(VIDEO_EXTENSIONS) },
-      { name: "Photos", extensions: extensionList(IMAGE_EXTENSIONS) },
-      { name: "Audio", extensions: extensionList(AUDIO_EXTENSIONS) },
-    ],
+async function inspectMediaPaths(filePaths) {
+  const uniquePaths = [
+    ...new Set(
+      (Array.isArray(filePaths) ? filePaths : []).filter(
+        (filePath) => typeof filePath === "string" && filePath.length > 0,
+      ),
+    ),
+  ];
+  const supportedPaths = uniquePaths.filter((filePath) => {
+    if (!classifyMediaFile(filePath)) return false;
+    try {
+      return fs.statSync(filePath).isFile();
+    } catch {
+      return false;
+    }
   });
-
-  if (result.canceled || result.filePaths.length === 0) return null;
-
-  const supportedPaths = result.filePaths.filter((filePath) => classifyMediaFile(filePath));
-  if (supportedPaths.length === 0) {
-    await dialog.showMessageBox(mainWindow, {
-      type: "error",
-      title: "Unsupported file",
-      message: "Anon Editor accepts video, photo, and audio files.",
-    });
-    return [];
-  }
+  const skipped = uniquePaths.length - supportedPaths.length;
 
   const media = await Promise.all(
     supportedPaths.map(async (filePath) => {
@@ -246,7 +232,46 @@ async function pickMedia() {
       });
     }),
   );
-  return Object.freeze(media);
+  return { media: Object.freeze(media), skipped };
+}
+
+async function importMediaPaths(_event, filePaths) {
+  return inspectMediaPaths(filePaths);
+}
+
+async function pickMedia() {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Add media",
+    buttonLabel: "Add to project",
+    properties: ["openFile", "multiSelections"],
+    filters: [
+      {
+        name: "Video, photos, and audio",
+        extensions: [
+          ...extensionList(VIDEO_EXTENSIONS),
+          ...extensionList(IMAGE_EXTENSIONS),
+          ...extensionList(AUDIO_EXTENSIONS),
+        ],
+      },
+      { name: "Video", extensions: extensionList(VIDEO_EXTENSIONS) },
+      { name: "Photos", extensions: extensionList(IMAGE_EXTENSIONS) },
+      { name: "Audio", extensions: extensionList(AUDIO_EXTENSIONS) },
+    ],
+  });
+
+  if (result.canceled || result.filePaths.length === 0) return null;
+
+  const { media } = await inspectMediaPaths(result.filePaths);
+  if (media.length === 0) {
+    await dialog.showMessageBox(mainWindow, {
+      type: "error",
+      title: "Unsupported file",
+      message: "Anon Editor accepts video, photo, and audio files.",
+    });
+    return [];
+  }
+
+  return media;
 }
 
 const MAX_SUBTITLE_BYTES = 5 * 1024 * 1024;
@@ -453,6 +478,7 @@ function createMenu() {
 app.whenReady().then(() => {
   installOfflineBoundary();
   ipcMain.handle("media:pick", pickMedia);
+  ipcMain.handle("media:import-paths", importMediaPaths);
   ipcMain.handle("subtitle:pick", pickSubtitle);
   ipcMain.handle("project:new", newProject);
   ipcMain.handle("project:save", saveProject);
