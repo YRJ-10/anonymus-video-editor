@@ -31,6 +31,8 @@ const elements = {
   closeExport: document.querySelector("#close-export"),
   canvasLandscape: document.querySelector("#canvas-landscape"),
   canvasPortrait: document.querySelector("#canvas-portrait"),
+  fps30: document.querySelector("#fps-30"),
+  fps60: document.querySelector("#fps-60"),
   transformFit: document.querySelector("#transform-fit"),
   transformFill: document.querySelector("#transform-fill"),
   transformCrop: document.querySelector("#transform-crop"),
@@ -176,6 +178,7 @@ const state = {
   exportInProgress: false,
   lastExportPath: null,
   canvas: null,
+  fps: null,
   mediaTransformDrag: null,
   cropOriginal: null,
   colorOriginal: null,
@@ -335,6 +338,7 @@ function setCanvas(orientation, options = {}) {
         aspectRatio: "16:9",
       };
   updateCanvasSurface();
+  updateFpsButtons();
   if (state.timelinePreview) renderComposition();
   if (options.record !== false) commitEdit();
   if (options.detected) {
@@ -342,6 +346,33 @@ function setCanvas(orientation, options = {}) {
       `Canvas detected: ${portrait ? "Portrait 9:16" : "Landscape 16:9"}`,
     );
   }
+}
+
+function currentFps() {
+  return state.fps === 60 ? 60 : 30;
+}
+
+function updateFpsButtons() {
+  const fps = currentFps();
+  elements.fps30.classList.toggle("active", fps === 30);
+  elements.fps60.classList.toggle("active", fps === 60);
+}
+
+function setFps(nextFps, options = {}) {
+  state.fps = Number(nextFps) === 60 ? 60 : 30;
+  updateFpsButtons();
+  if (options.record !== false) commitEdit();
+  if (options.detected) {
+    showStatus(`Frame rate detected: ${state.fps}fps`);
+  }
+}
+
+function detectFpsFromAsset(asset, record = true) {
+  if (state.fps || asset?.type !== "video" || !Number.isFinite(asset?.fps)) {
+    return false;
+  }
+  setFps(asset.fps > 45 ? 60 : 30, { record, detected: true });
+  return true;
 }
 
 function detectCanvasFromAsset(asset, record = true) {
@@ -365,6 +396,7 @@ function captureEditingState() {
     pixelsPerSecond: state.pixelsPerSecond,
     timelinePreview: state.timelinePreview,
     canvas: state.canvas,
+    fps: state.fps,
   };
 }
 
@@ -399,6 +431,7 @@ function restoreEditingState(snapshot) {
   state.pixelsPerSecond = snapshot.pixelsPerSecond;
   state.timelinePreview = snapshot.timelinePreview;
   state.canvas = structuredClone(snapshot.canvas);
+  state.fps = snapshot.fps ?? null;
   state.loadedAssetPath = null;
   state.baseClipId = null;
   state.compositionSignature = "";
@@ -416,6 +449,7 @@ function restoreEditingState(snapshot) {
   elements.overlayStage.replaceChildren();
   elements.timelineZoom.value = String(state.pixelsPerSecond);
   updateCanvasSurface();
+  updateFpsButtons();
 
   renderAssets();
   renderTimeline();
@@ -466,13 +500,14 @@ function projectPayload() {
     format: "anon-editor-project",
     version: 1,
     assets: state.assets.map(
-      ({ path, name, type, duration, width, height, hasAudio }) => ({
+      ({ path, name, type, duration, width, height, fps, hasAudio }) => ({
         path,
         name,
         type,
         duration,
         width,
         height,
+        fps,
         hasAudio,
       }),
     ),
@@ -481,6 +516,7 @@ function projectPayload() {
     activeTrackId: state.activeTrackId,
     playhead: state.playhead,
     pixelsPerSecond: state.pixelsPerSecond,
+    fps: currentFps(),
     canvas,
   };
 }
@@ -496,36 +532,41 @@ async function saveProject() {
   }
 }
 
+function applyOpenedProject(result) {
+  if (!result) return;
+  const project = result.project;
+  state.assets = project.assets;
+  state.tracks = project.tracks;
+  state.clips = project.clips;
+  state.activeTrackId = project.activeTrackId;
+  state.playhead = project.playhead;
+  state.pixelsPerSecond = project.pixelsPerSecond;
+  state.canvas = project.canvas;
+  state.fps = project.fps === 60 ? 60 : 30;
+  state.selectedPath = project.assets[0]?.path || null;
+  state.selectedClipId = null;
+  state.timelinePreview = project.clips.length > 0;
+  state.loadedAssetPath = null;
+  state.baseClipId = null;
+  state.compositionSignature = "";
+  state.pendingVideoSeek = null;
+  elements.timelineZoom.value = String(state.pixelsPerSecond);
+  elements.projectName.textContent = result.name;
+  state.history = History.create(captureEditingState());
+  restoreEditingState(state.history.present);
+  const missing = result.missingPaths.length;
+  showStatus(
+    missing
+      ? `Project opened with ${missing} missing media file${missing === 1 ? "" : "s"}`
+      : `Project opened: ${result.name}`,
+    missing > 0,
+  );
+}
+
 async function openProject() {
   try {
     const result = await window.anonEditor.openProject();
-    if (!result) return;
-    const project = result.project;
-    state.assets = project.assets;
-    state.tracks = project.tracks;
-    state.clips = project.clips;
-    state.activeTrackId = project.activeTrackId;
-    state.playhead = project.playhead;
-    state.pixelsPerSecond = project.pixelsPerSecond;
-    state.canvas = project.canvas;
-    state.selectedPath = project.assets[0]?.path || null;
-    state.selectedClipId = null;
-    state.timelinePreview = project.clips.length > 0;
-    state.loadedAssetPath = null;
-    state.baseClipId = null;
-    state.compositionSignature = "";
-    state.pendingVideoSeek = null;
-    elements.timelineZoom.value = String(state.pixelsPerSecond);
-    elements.projectName.textContent = result.name;
-    state.history = History.create(captureEditingState());
-    restoreEditingState(state.history.present);
-    const missing = result.missingPaths.length;
-    showStatus(
-      missing
-        ? `Project opened with ${missing} missing media file${missing === 1 ? "" : "s"}`
-        : `Project opened: ${result.name}`,
-      missing > 0,
-    );
+    applyOpenedProject(result);
   } catch (error) {
     showStatus(`Could not open project: ${error.message}`, true);
   }
@@ -570,6 +611,7 @@ async function newProject() {
   state.exportInProgress = false;
   state.lastExportPath = null;
   state.canvas = null;
+  state.fps = null;
   elements.projectName.textContent = "Untitled project";
   elements.timelineZoom.value = String(state.pixelsPerSecond);
   elements.video.removeAttribute("src");
@@ -588,6 +630,7 @@ async function newProject() {
   elements.duration.textContent = "00:00";
   resetView();
   updateCanvasSurface();
+  updateFpsButtons();
   renderAssets();
   renderTimeline();
   state.history = History.create(captureEditingState());
@@ -1441,11 +1484,12 @@ function ingestMediaItems(pickedItems, skippedCount = 0) {
   }
 
   const detectedCanvas = detectCanvasFromAsset(selected, false);
+  const detectedFps = detectFpsFromAsset(selected, false);
   state.selectedClipId = null;
   state.timelinePreview = false;
   selectAsset(selected);
   renderTimeline();
-  if (changed || detectedCanvas) commitEdit();
+  if (changed || detectedCanvas || detectedFps) commitEdit();
 
   if (addedCount > 0) {
     const skippedNote =
@@ -2136,9 +2180,9 @@ function stepPlayheadFrames(frameDelta) {
   elements.video.pause();
   elements.audio.pause();
   pauseOverlayVideos();
-  const nextTime = Timeline.snapFrameTime(
-    state.playhead + frameDelta / Timeline.FRAME_RATE,
-  );
+  const fps = currentFps();
+  const rawNext = Math.max(0, state.playhead + frameDelta / fps);
+  const nextTime = Math.round((Math.round(rawNext * fps) / fps) * 10000) / 10000;
   setPlayhead(nextTime);
   ensurePlayheadVisible();
 }
@@ -2269,6 +2313,7 @@ function resizeTimeline(event) {
   );
   elements.editorArea.style.setProperty("--timeline-height", `${height}px`);
   updateCanvasSurface();
+  updateFpsButtons();
 }
 
 function endTimelineResize() {
@@ -3643,6 +3688,8 @@ elements.canvasLandscape.addEventListener("click", () =>
   setCanvas("landscape"),
 );
 elements.canvasPortrait.addEventListener("click", () => setCanvas("portrait"));
+elements.fps30.addEventListener("click", () => setFps(30));
+elements.fps60.addEventListener("click", () => setFps(60));
 elements.transformFit.addEventListener("click", () =>
   applyTransformMode("fit"),
 );
@@ -3766,6 +3813,7 @@ elements.blurDialog.addEventListener("cancel", (event) => {
 window.anonEditor.onPickRequested(addMedia);
 window.anonEditor.onNewProjectRequested(newProject);
 window.anonEditor.onOpenProjectRequested(openProject);
+window.anonEditor.onProjectOpened(applyOpenedProject);
 window.anonEditor.onSaveProjectRequested(saveProject);
 window.anonEditor.onExportRequested(prepareExportDialog);
 window.anonEditor.onExportProgress(({ progress, stage }) => {
@@ -3960,6 +4008,7 @@ document.addEventListener("fullscreenchange", () => {
   elements.fullscreenControls.hidden = !active;
   requestAnimationFrame(() => {
     updateCanvasSurface();
+  updateFpsButtons();
     applyTransform();
   });
 });
@@ -4274,10 +4323,12 @@ elements.mediaPanel.addEventListener("drop", (event) => {
 window.addEventListener("resize", () => {
   renderTimeline();
   updateCanvasSurface();
+  updateFpsButtons();
 });
 state.history = History.create(captureEditingState());
 updateEditControls();
 requestAnimationFrame(() => {
   renderTimeline();
   updateCanvasSurface();
+  updateFpsButtons();
 });

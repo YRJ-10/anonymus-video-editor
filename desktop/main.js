@@ -20,6 +20,7 @@ const {
   classifyMediaFile,
   displayDimensions,
   shouldBlockRequest,
+  streamFrameRate,
 } = require("./media-policy");
 const { probeFile } = require("../src/probe");
 const {
@@ -48,6 +49,33 @@ if (process.platform === "win32") app.setAppUserModelId("com.yrj.anoneditor");
 
 let mainWindow;
 let currentProjectPath = null;
+let pendingProjectPath = extractProjectArg(process.argv);
+
+function extractProjectArg(argv) {
+  for (const arg of argv || []) {
+    if (typeof arg !== "string" || !arg.toLowerCase().endsWith(".anonproj")) continue;
+    try {
+      if (fs.statSync(arg).isFile()) return path.resolve(arg);
+    } catch {
+      // Ignore non-existent paths in argv.
+    }
+  }
+  return null;
+}
+
+async function openProjectInRenderer(filePath) {
+  if (!filePath || !mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const opened = await loadProjectFromPath(filePath);
+    mainWindow.webContents.send("project:opened", opened);
+  } catch (error) {
+    dialog.showMessageBox(mainWindow, {
+      type: "error",
+      title: "Could not open project",
+      message: error.message,
+    });
+  }
+}
 
 function extensionList(values) {
   return [...values].map((extension) => extension.slice(1));
@@ -85,6 +113,12 @@ function createWindow() {
   });
   if (!smokeTest) mainWindow.once("ready-to-show", () => mainWindow.show());
   mainWindow.webContents.once("did-finish-load", async () => {
+    if (!smokeTest && pendingProjectPath) {
+      const target = pendingProjectPath;
+      pendingProjectPath = null;
+      await openProjectInRenderer(target);
+      return;
+    }
     if (smokeTest) {
       try {
         const result = await mainWindow.webContents.executeJavaScript(`
@@ -207,6 +241,7 @@ async function inspectMediaPaths(filePaths) {
       let dimensions = { width: 0, height: 0 };
       let hasAudio = false;
       let duration = null;
+      let fps = null;
       if (type !== "image") {
         try {
           const probe = await probeFile(filePath);
@@ -216,6 +251,8 @@ async function inspectMediaPaths(filePaths) {
           dimensions = displayDimensions(visualStream);
           hasAudio = (probe.streams || []).some((stream) => stream.codec_type === "audio");
           duration = Number(probe.format?.duration);
+          const detectedFps = streamFrameRate(visualStream);
+          if (detectedFps) fps = Math.round(detectedFps * 100) / 100;
         } catch {
           // The renderer can still load each selected file and inspect it locally.
         }
@@ -228,6 +265,7 @@ async function inspectMediaPaths(filePaths) {
         duration: Number.isFinite(duration) && duration > 0 ? duration : null,
         width: dimensions.width || null,
         height: dimensions.height || null,
+        fps,
         hasAudio,
       });
     }),
@@ -339,7 +377,10 @@ async function openProject() {
   });
   if (result.canceled || result.filePaths.length === 0) return null;
 
-  const source = result.filePaths[0];
+  return loadProjectFromPath(result.filePaths[0]);
+}
+
+async function loadProjectFromPath(source) {
   const project = parseProject(await fsPromises.readFile(source, "utf8"));
   const missingPaths = [];
   project.assets = await Promise.all(project.assets.map(async (asset) => {
@@ -475,7 +516,28 @@ function createMenu() {
   ]);
 }
 
+const hasSingleInstanceLock = smokeTest ? true : app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, commandLine) => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+    const projectArg = extractProjectArg(commandLine);
+    if (projectArg) {
+      if (mainWindow && !mainWindow.webContents.isLoading()) {
+        openProjectInRenderer(projectArg);
+      } else {
+        pendingProjectPath = projectArg;
+      }
+    }
+  });
+}
+
 app.whenReady().then(() => {
+  if (!hasSingleInstanceLock) return;
   installOfflineBoundary();
   ipcMain.handle("media:pick", pickMedia);
   ipcMain.handle("media:import-paths", importMediaPaths);

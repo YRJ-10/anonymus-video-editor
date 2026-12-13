@@ -23,6 +23,7 @@ temp/
 *.anonproj
 
 # Local configuration and secrets
+catatan.md
 .env
 .env.*
 !.env.example

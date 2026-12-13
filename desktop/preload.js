@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld(
     },
     onNewProjectRequested: (callback) => subscribe("project:request-new", callback),
     onOpenProjectRequested: (callback) => subscribe("project:request-open", callback),
+    onProjectOpened: (callback) => subscribe("project:opened", callback),
     onSaveProjectRequested: (callback) => subscribe("project:request-save", callback),
     onExportRequested: (callback) => subscribe("export:request", callback),
     onExportProgress: (callback) => subscribe("export:progress", callback),

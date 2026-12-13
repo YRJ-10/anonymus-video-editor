@@ -49,6 +49,7 @@ async function verifyFile(filePath, expectations = {}) {
   const resolvedPath = path.resolve(filePath);
   const expectedWidth = expectations.width || 1920;
   const expectedHeight = expectations.height || 1080;
+  const expectedFps = Number(expectations.fps) === 60 ? 60 : 30;
   let probe;
   let mp4;
 
@@ -95,7 +96,9 @@ async function verifyFile(filePath, expectations = {}) {
       );
     }
     if (stream.pix_fmt !== "yuv420p") issues.push("video pixel format must be yuv420p");
-    if (stream.avg_frame_rate !== "30/1") issues.push("video frame rate must be 30 fps");
+    if (stream.avg_frame_rate !== `${expectedFps}/1`) {
+      issues.push(`video frame rate must be ${expectedFps} fps`);
+    }
     if (stream.color_space !== "bt709") issues.push("video color space must be bt709");
     if (stream.color_transfer !== "bt709") issues.push("video transfer must be bt709");
     if (stream.color_primaries !== "bt709") issues.push("video primaries must be bt709");

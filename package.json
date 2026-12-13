@@ -37,6 +37,15 @@
     "electronLanguages": [
       "en-US"
     ],
+    "fileAssociations": [
+      {
+        "ext": "anonproj",
+        "name": "Anon Editor Project",
+        "description": "Anon Editor Project File",
+        "icon": "appicon.png",
+        "role": "Editor"
+      }
+    ],
     "files": [
       "desktop/**/*",
       "src/**/*",

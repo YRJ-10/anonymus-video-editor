@@ -66,6 +66,20 @@ function displayDimensions(stream) {
   return { width, height };
 }
 
+function streamFrameRate(stream) {
+  const candidates = [stream?.avg_frame_rate, stream?.r_frame_rate];
+  for (const raw of candidates) {
+    if (typeof raw !== "string" || !raw.includes("/")) continue;
+    const [numStr, denStr] = raw.split("/", 2);
+    const num = Number(numStr);
+    const den = Number(denStr);
+    if (Number.isFinite(num) && Number.isFinite(den) && num > 0 && den > 0) {
+      return num / den;
+    }
+  }
+  return null;
+}
+
 module.exports = {
   AUDIO_EXTENSIONS,
   IMAGE_EXTENSIONS,
@@ -73,4 +87,5 @@ module.exports = {
   classifyMediaFile,
   displayDimensions,
   shouldBlockRequest,
+  streamFrameRate,
 };

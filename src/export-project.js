@@ -344,6 +344,7 @@ async function buildExportPlan(project, temporaryPaths) {
     project.canvas?.orientation === "portrait"
       ? { orientation: "portrait", width: 1080, height: 1920 }
       : { orientation: "landscape", width: 1920, height: 1080 };
+  const fps = Number(project.fps) === 60 ? 60 : 30;
 
   const assetByPath = new Map(project.assets.map((asset) => [asset.path, asset]));
   const trackOrder = new Map(project.tracks.map((track, index) => [track.id, index]));
@@ -379,7 +380,7 @@ async function buildExportPlan(project, temporaryPaths) {
   fs.mkdirSync(temporaryPaths.supportDirectory, { recursive: true });
   const inputArgs = [];
   const filters = [
-    `color=c=black:s=${canvas.width}x${canvas.height}:r=30:` +
+    `color=c=black:s=${canvas.width}x${canvas.height}:r=${fps}:` +
       `d=${filterNumber(duration)}[canvas0]`,
   ];
   const audioLabels = [];
@@ -399,7 +400,7 @@ async function buildExportPlan(project, temporaryPaths) {
         "-loop",
         "1",
         "-framerate",
-        "30",
+        String(fps),
         "-t",
         filterNumber(clipLength),
         "-i",
@@ -494,7 +495,7 @@ async function buildExportPlan(project, temporaryPaths) {
     const layerFilters = [
       `trim=duration=${filterNumber(clipLength)}`,
       `setpts=PTS-STARTPTS+${filterNumber(clip.start)}/TB`,
-      "fps=30",
+      `fps=${fps}`,
       scaleAndFrame,
       crop,
       colorFilter,
@@ -609,7 +610,7 @@ async function buildExportPlan(project, temporaryPaths) {
   }
 
   filters.push(
-    `[${currentVideo}]trim=duration=${filterNumber(duration)},fps=30,format=yuv420p,` +
+    `[${currentVideo}]trim=duration=${filterNumber(duration)},fps=${fps},format=yuv420p,` +
       "setparams=range=limited:color_primaries=bt709:color_trc=bt709:" +
       "colorspace=bt709[vout]",
   );
@@ -630,6 +631,7 @@ async function buildExportPlan(project, temporaryPaths) {
   return {
     canvas,
     duration,
+    fps,
     filterGraph: filters.join(";"),
     inputArgs,
   };
@@ -718,7 +720,7 @@ async function exportProject(project, outputPath, options = {}) {
     "-profile:v",
     "high",
     "-level:v",
-    "4.1",
+    plan.fps === 60 ? "4.2" : "4.1",
     "-flags:v",
     "+bitexact",
     "-bsf:v",
@@ -779,6 +781,7 @@ async function exportProject(project, outputPath, options = {}) {
     const verification = await verifyFile(temporaryPaths.output, {
       width: plan.canvas.width,
       height: plan.canvas.height,
+      fps: plan.fps,
     });
     if (!verification.ok) {
       throw new Error(`Export failed privacy verification:\n- ${verification.issues.join("\n- ")}`);

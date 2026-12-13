@@ -51,6 +51,7 @@ function normalizeProject(input) {
       duration: asset.duration == null ? null : Math.max(0, finite(asset.duration)),
       width: asset.width == null ? null : Math.max(1, Math.round(finite(asset.width, 1))),
       height: asset.height == null ? null : Math.max(1, Math.round(finite(asset.height, 1))),
+      fps: asset.fps == null ? null : Math.min(240, Math.max(1, finite(asset.fps, 30))),
       hasAudio: Boolean(asset.hasAudio),
     };
   });
@@ -150,6 +151,7 @@ function normalizeProject(input) {
     activeTrackId,
     playhead: Math.max(0, finite(input.playhead)),
     pixelsPerSecond: Math.min(240, Math.max(0.25, finite(input.pixelsPerSecond, 90))),
+    fps: Number(input.fps) === 60 ? 60 : 30,
     canvas:
       input.canvas?.orientation === "portrait"
         ? {
