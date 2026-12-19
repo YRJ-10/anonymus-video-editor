@@ -78,15 +78,18 @@
     return Math.abs(snapped - value) <= threshold ? roundTime(snapped) : roundTime(value);
   }
 
-  function enforceMagneticV1(clips) {
+  function enforceMagneticV1(clips, preserveOrder = false) {
     const v1Clips = clips.filter((clip) => clip.trackId === "v1");
     if (v1Clips.length === 0) return clips;
-    v1Clips.sort((a, b) => a.start - b.start);
+    if (!preserveOrder) {
+      v1Clips.sort((a, b) => a.start - b.start);
+    }
     let cursor = 0;
     const v1Updates = new Map();
     for (const clip of v1Clips) {
-      if (clip.start !== cursor) {
-        v1Updates.set(clip.id, roundTime(cursor));
+      const nextStart = roundTime(cursor);
+      if (Math.abs(clip.start - nextStart) > 0.00005) {
+        v1Updates.set(clip.id, nextStart);
       }
       cursor += Math.max(MIN_CLIP_DURATION, clipDuration(clip));
     }
@@ -217,7 +220,7 @@
     };
     const byTime = new Map();
     for (const keyframe of keyframes) {
-      const time = snapFrameTime(clampNumber(keyframe?.time, 0, maximum));
+      const time = roundTime(clampNumber(keyframe?.time, 0, maximum));
       byTime.set(time, {
         time,
         x: roundTime(clampNumber(keyframe?.x ?? fallback.x, 0, 100)),
@@ -259,12 +262,12 @@
     const keyframes = cached.list;
     if (keyframes.length === 0) return fallback;
 
-    const sourceTime = snapFrameTime(
-      clampNumber(
-        clip.sourceIn + finiteNumber(Number(timelineTime), clip.start) - clip.start,
-        0,
-        assetDuration,
-      ),
+    const sourceTime = clampNumber(
+      clip.sourceIn +
+        (finiteNumber(Number(timelineTime), clip.start) - clip.start) *
+          clipSpeed(clip),
+      0,
+      assetDuration,
     );
     if (sourceTime <= keyframes[0].time) return keyframes[0];
     const last = keyframes[keyframes.length - 1];
@@ -295,7 +298,7 @@
     const maximum = Math.max(MIN_CLIP_DURATION, finiteNumber(Number(duration), 5));
     const byTime = new Map();
     for (const keyframe of keyframes) {
-      const time = snapFrameTime(clampNumber(keyframe?.time, 0, maximum));
+      const time = roundTime(clampNumber(keyframe?.time, 0, maximum));
       byTime.set(time, {
         time,
         effect: normalizeBlurEffect(keyframe?.effect || fallbackEffect),
@@ -336,12 +339,12 @@
     const keyframes = cached.list;
     if (keyframes.length === 0) return fallback;
 
-    const sourceTime = snapFrameTime(
-      clampNumber(
-        clip.sourceIn + finiteNumber(Number(timelineTime), clip.start) - clip.start,
-        0,
-        assetDuration,
-      ),
+    const sourceTime = clampNumber(
+      clip.sourceIn +
+        (finiteNumber(Number(timelineTime), clip.start) - clip.start) *
+          clipSpeed(clip),
+      0,
+      assetDuration,
     );
     if (sourceTime <= keyframes[0].time) return keyframes[0].effect;
     const last = keyframes[keyframes.length - 1];
@@ -362,7 +365,7 @@
     const fallback = normalizeTransform(fallbackTransform, trackId);
     const byTime = new Map();
     for (const keyframe of keyframes) {
-      const time = snapFrameTime(clampNumber(keyframe?.time, 0, maximum));
+      const time = roundTime(clampNumber(keyframe?.time, 0, maximum));
       byTime.set(time, {
         time,
         transform: normalizeTransform(keyframe?.transform ?? fallback, trackId),
@@ -410,12 +413,12 @@
     const keyframes = cached.list;
     if (keyframes.length === 0) return fallback;
 
-    const sourceTime = snapFrameTime(
-      clampNumber(
-        clip.sourceIn + finiteNumber(Number(timelineTime), clip.start) - clip.start,
-        0,
-        assetDuration,
-      ),
+    const sourceTime = clampNumber(
+      clip.sourceIn +
+        (finiteNumber(Number(timelineTime), clip.start) - clip.start) *
+          clipSpeed(clip),
+      0,
+      assetDuration,
     );
     if (sourceTime <= keyframes[0].time) return keyframes[0].transform;
     const last = keyframes[keyframes.length - 1];
@@ -525,9 +528,9 @@
     return enforceMagneticV1(next);
   }
 
-  function updateClip(clips, clipId, updater, magnetic = true) {
+  function updateClip(clips, clipId, updater, magnetic = true, preserveOrder = false) {
     const next = clips.map((clip) => (clip.id === clipId ? updater({ ...clip }) : clip));
-    return magnetic ? enforceMagneticV1(next) : next;
+    return magnetic ? enforceMagneticV1(next, preserveOrder) : next;
   }
 
   function moveClip(clips, clipId, requestedStart, requestedTrackId, magnetic = true) {
@@ -539,7 +542,8 @@
         trackId: requestedTrackId || clip.trackId,
         start: roundTime(Math.max(0, finiteNumber(requestedStart))),
       }),
-      magnetic
+      magnetic,
+      false,
     );
   }
 
@@ -560,9 +564,9 @@
       return {
         ...clip,
         start: roundTime(nextStart),
-        sourceIn: roundTime(clip.sourceIn + delta * speed),
+        sourceIn: roundTime(Math.max(0, clip.sourceIn + delta * speed)),
       };
-    }, magnetic);
+    }, magnetic, true);
   }
 
   function trimClipRight(clips, clipId, requestedEnd, magnetic = true) {
@@ -577,9 +581,11 @@
 
       return {
         ...clip,
-        sourceOut: roundTime(clip.sourceIn + (nextEnd - clip.start) * speed),
+        sourceOut: roundTime(
+          Math.min(clip.assetDuration, clip.sourceIn + (nextEnd - clip.start) * speed),
+        ),
       };
-    }, magnetic);
+    }, magnetic, true);
   }
 
   function splitClip(clips, clipId, timelineTime, newId) {
@@ -613,6 +619,11 @@
 
   function deleteClip(clips, clipId) {
     return enforceMagneticV1(clips.filter((clip) => clip.id !== clipId));
+  }
+
+  function deleteClips(clips, clipIds) {
+    const idSet = clipIds instanceof Set ? clipIds : new Set(clipIds);
+    return enforceMagneticV1(clips.filter((clip) => !idSet.has(clip.id)));
   }
 
   function findClipAt(clips, timelineTime) {
@@ -670,18 +681,13 @@
         clip.assetDuration || 0,
         MIN_CLIP_DURATION,
       );
-      const sourceTime = snapFrameTime(
+      const sourceTime = roundTime(
         clampNumber(
           clip.sourceIn + finiteNumber(Number(timelineTime), clip.start) - clip.start,
           0,
           assetDuration,
         ),
       );
-      const current = textPositionAt(clip, timelineTime);
-      const next = {
-        x: roundTime(clampNumber(changes.x ?? current.x, 0, 100)),
-        y: roundTime(clampNumber(changes.y ?? current.y, 0, 100)),
-      };
       const keyframes = normalizeTextKeyframes(clip.keyframes, assetDuration, {
         x: clip.x,
         y: clip.y,
@@ -694,6 +700,11 @@
         });
       }
       const existing = keyframes.find((keyframe) => Math.abs(keyframe.time - sourceTime) <= 0.0334);
+      const current = existing || textPositionAt(clip, timelineTime);
+      const next = {
+        x: roundTime(clampNumber(changes.x ?? current.x, 0, 100)),
+        y: roundTime(clampNumber(changes.y ?? current.y, 0, 100)),
+      };
       if (existing) {
         existing.x = next.x;
         existing.y = next.y;
@@ -741,35 +752,38 @@
   function updateMediaClipTransformAtTime(clips, clipId, timelineTime, changes) {
     return updateClip(clips, clipId, (clip) => {
       if (!["video", "image"].includes(clip.type)) return clip;
-      const current = mediaTransformAt(clip, timelineTime);
-      const nextTransform = normalizeTransform(
-        {
-          ...current,
-          ...changes,
-          crop: changes.crop ? { ...current.crop, ...changes.crop } : current.crop,
-        },
-        clip.trackId,
-      );
-
       const assetDuration = Math.max(
         clip.sourceOut || 0,
         clip.assetDuration || 0,
         MIN_CLIP_DURATION,
       );
-      const sourceTime = snapFrameTime(
+      const sourceTime = roundTime(
         clampNumber(
-          clip.sourceIn + finiteNumber(Number(timelineTime), clip.start) - clip.start,
+          clip.sourceIn +
+            (finiteNumber(Number(timelineTime), clip.start) - clip.start) *
+              clipSpeed(clip),
           0,
           assetDuration,
         ),
       );
 
-      const keyframes = normalizeMediaKeyframes(clip.keyframes, assetDuration, current, clip.trackId);
+      const fallback = normalizeTransform(clip.transform, clip.trackId);
+      const keyframes = normalizeMediaKeyframes(clip.keyframes, assetDuration, fallback, clip.trackId);
       if (keyframes.length === 0) {
-        keyframes.push({ time: 0, transform: current });
+        keyframes.push({ time: roundTime(clip.sourceIn), transform: fallback });
       }
 
       const existing = keyframes.find((keyframe) => Math.abs(keyframe.time - sourceTime) <= 0.0334);
+      const base = existing ? existing.transform : mediaTransformAt(clip, timelineTime);
+      const nextTransform = normalizeTransform(
+        {
+          ...base,
+          ...changes,
+          crop: changes.crop ? { ...base.crop, ...changes.crop } : base.crop,
+        },
+        clip.trackId,
+      );
+
       if (existing) {
         existing.transform = nextTransform;
       } else {
@@ -779,7 +793,7 @@
       return {
         ...clip,
         transform: nextTransform,
-        keyframes: normalizeMediaKeyframes(keyframes, assetDuration, current, clip.trackId),
+        keyframes: normalizeMediaKeyframes(keyframes, assetDuration, base, clip.trackId),
       };
     });
   }
@@ -792,9 +806,11 @@
         clip.assetDuration || 0,
         MIN_CLIP_DURATION,
       );
-      const sourceTime = snapFrameTime(
+      const sourceTime = roundTime(
         clampNumber(
-          clip.sourceIn + finiteNumber(Number(timelineTime), clip.start) - clip.start,
+          clip.sourceIn +
+            (finiteNumber(Number(timelineTime), clip.start) - clip.start) *
+              clipSpeed(clip),
           0,
           assetDuration,
         ),
@@ -869,18 +885,13 @@
         clip.assetDuration || 0,
         MIN_CLIP_DURATION,
       );
-      const sourceTime = snapFrameTime(
+      const sourceTime = roundTime(
         clampNumber(
           clip.sourceIn + finiteNumber(Number(timelineTime), clip.start) - clip.start,
           0,
           assetDuration,
         ),
       );
-      const current = blurEffectAt(clip, timelineTime);
-      const nextEffect = normalizeBlurEffect({
-        ...current,
-        ...(changes.effect || changes),
-      });
       const keyframes = normalizeBlurKeyframes(clip.keyframes, assetDuration, clip.effect);
       if (keyframes.length === 0) {
         keyframes.push({
@@ -889,6 +900,11 @@
         });
       }
       const existing = keyframes.find((keyframe) => Math.abs(keyframe.time - sourceTime) <= 0.0334);
+      const current = existing ? existing.effect : blurEffectAt(clip, timelineTime);
+      const nextEffect = normalizeBlurEffect({
+        ...current,
+        ...(changes.effect || changes),
+      });
       if (existing) existing.effect = nextEffect;
       else keyframes.push({ time: sourceTime, effect: nextEffect });
       const normalizedKeyframes = normalizeBlurKeyframes(keyframes, assetDuration, nextEffect);
@@ -989,6 +1005,7 @@
     clearBlurKeyframes,
     clearTextKeyframes,
     deleteClip,
+    deleteClips,
     enforceMagneticV1,
     findClipAt,
     findClipsAt,

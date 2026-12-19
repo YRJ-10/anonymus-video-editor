@@ -23,14 +23,18 @@ const FORBIDDEN_RAW_PATTERNS = Object.freeze([
   { label: "trace marker", pattern: /TRACE_ME/i },
   { label: "FFmpeg signature", pattern: /\bFFmpeg\b/i },
   { label: "Lavf muxer signature", pattern: /\bLavf\d/i },
-  { label: "x264 encoder signature", pattern: /\bx264\b/i },
+  { label: "x264 encoder signature", pattern: /\bx264\b/i, containerOnly: true },
+  {
+    label: "x264 encoder signature",
+    pattern: /\bx264(?:\s*-\s*core|\s+build|\s+r\d{3,}|\s+encoding)/i,
+  },
   {
     label: "QuickTime metadata namespace",
     pattern: /\b(?:com\.apple\.quicktime|QuickTime|iTunes|iTun[A-Z0-9_]{3,})\b/i,
   },
   { label: "Windows user path", pattern: /[A-Za-z]:\\(?:Users|Documents and Settings)\\/i },
   { label: "Unix user path", pattern: /\/(?:home|Users)\/[^/\s]+/i },
-  { label: "URL", pattern: /\b(?:https?:\/\/|www\.)/i },
+  { label: "URL", pattern: /\b(?:https?:\/\/[A-Z0-9.-]{3,}|www\.[A-Z0-9-]{2,}\.[A-Z]{2,})\b/i },
   { label: "email address", pattern: /\b[A-Z0-9._%+-]{3,}@[A-Z0-9.-]{3,}\.[A-Z]{3,}\b/i },
 ]);
 
@@ -113,8 +117,15 @@ function hasMetadataKeyContext(text, match) {
   const key = normalizeMetadataKey(rawKey);
   if (STRONG_STANDALONE_METADATA_KEYS.has(key)) return true;
 
-  const after = nextNonWhitespace(text, match.index + rawKey.length);
-  return after === ":" || after === "=";
+  const afterIndex = match.index + rawKey.length;
+  let cursor = afterIndex;
+  while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
+  const separator = text[cursor] || "";
+  if (separator !== ":" && separator !== "=") return false;
+  // Require at least 2 printable non-space value characters after ':' or '='
+  // so 4-byte random compressed noise like "gps=" inside mdat does not false-positive.
+  const rest = text.slice(cursor + 1).trim();
+  return rest.length >= 2;
 }
 
 function findForbiddenMetadataKey(text) {
@@ -125,10 +136,50 @@ function findForbiddenMetadataKey(text) {
   return null;
 }
 
+function findMdatPayloadRange(fd, fileSize) {
+  const header = Buffer.allocUnsafe(16);
+  let offset = 0;
+  let sawFtyp = false;
+  let mdatRange = null;
+
+  while (offset + 8 <= fileSize) {
+    const toRead = Math.min(16, fileSize - offset);
+    fs.readSync(fd, header, 0, toRead, offset);
+    let size = header.readUInt32BE(0);
+    const type = header.toString("latin1", 4, 8);
+    let headerSize = 8;
+
+    if (size === 1) {
+      if (toRead < 16) return null;
+      const largeSize = header.readBigUInt64BE(8);
+      if (largeSize > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+      size = Number(largeSize);
+      headerSize = 16;
+    } else if (size === 0) {
+      size = fileSize - offset;
+    }
+
+    if (size < headerSize || offset + size > fileSize) return null;
+    if (offset === 0 && type === "ftyp") sawFtyp = true;
+    if (type === "mdat") {
+      mdatRange = { start: offset + headerSize, end: offset + size };
+    }
+    offset += size;
+  }
+
+  return sawFtyp && offset === fileSize ? mdatRange : null;
+}
+
+function isInsideMdat(fileOffset, mdatRange) {
+  return Boolean(mdatRange && fileOffset >= mdatRange.start && fileOffset < mdatRange.end);
+}
+
 function inspectRunText(encoding, fileOffset, text, state) {
+  const inMdat = isInsideMdat(fileOffset, state.mdatRange);
   for (let index = 0; index < FORBIDDEN_RAW_PATTERNS.length; index += 1) {
     if (state.patternHits[index] >= MAX_ISSUES_PER_PATTERN) continue;
-    const { label, pattern } = FORBIDDEN_RAW_PATTERNS[index];
+    const { label, pattern, containerOnly } = FORBIDDEN_RAW_PATTERNS[index];
+    if (containerOnly && inMdat) continue;
     if (!pattern.test(text)) continue;
     state.issues.push(
       `raw ${encoding} text contains forbidden ${label} at byte ${fileOffset}: ${JSON.stringify(clipped(text))}`,
@@ -201,7 +252,11 @@ function scanChunkRuns(buffer, length, baseOffset, state) {
       if (found === -1) break;
       const size = slice.readUInt32BE(found - 4);
       const fileBoxOffset = baseOffset + found - 4;
-      if (size >= 8 && fileBoxOffset + size <= state.fileSize) {
+      if (
+        !isInsideMdat(fileBoxOffset, state.mdatRange) &&
+        size >= 8 &&
+        fileBoxOffset + size <= state.fileSize
+      ) {
         state.issues.push(
           `raw file scan found forbidden MP4 box signature ${type} at byte ${fileBoxOffset}`,
         );
@@ -219,6 +274,7 @@ function validateRawFileAnonymity(filePath) {
     const fileSize = fs.fstatSync(fd).size;
     const state = {
       fileSize,
+      mdatRange: findMdatPayloadRange(fd, fileSize),
       issues: [],
       patternHits: new Uint8Array(FORBIDDEN_RAW_PATTERNS.length),
       metadataHits: 0,

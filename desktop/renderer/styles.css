@@ -626,17 +626,24 @@ button {
   cursor: grabbing;
 }
 
+.preview-stage {
+  position: relative;
+  width: calc(100% - 48px);
+  height: calc(100% - 38px);
+  overflow: visible;
+  transform-origin: center;
+  will-change: transform;
+}
+
 .composition-surface {
   position: relative;
   display: grid;
   place-items: center;
-  width: calc(100% - 48px);
-  height: calc(100% - 38px);
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   background: #000;
   box-shadow: 0 0 0 1px #30323a;
-  transform-origin: center;
-  will-change: transform;
 }
 
 .preview-empty {
@@ -1524,6 +1531,14 @@ kbd {
   font-weight: 700;
   white-space: nowrap;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.timeline-marquee {
+  position: absolute;
+  z-index: 45;
+  border: 1px solid #9a8fff;
+  background: rgba(124, 108, 255, 0.18);
+  pointer-events: none;
 }
 
 .playhead {

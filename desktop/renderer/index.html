@@ -121,11 +121,13 @@
               <span>Open a local video or photo. Nothing is uploaded.</span>
             </div>
 
-            <div id="composition-surface" class="composition-surface">
-              <video id="video-preview" class="preview-media" preload="metadata"></video>
-              <audio id="audio-preview" preload="metadata"></audio>
-              <img id="image-preview" class="preview-media" alt="Selected media preview" />
-              <div id="overlay-stage" class="overlay-stage"></div>
+            <div id="preview-stage" class="preview-stage">
+              <div id="composition-surface" class="composition-surface">
+                <video id="video-preview" class="preview-media" preload="metadata"></video>
+                <audio id="audio-preview" preload="metadata"></audio>
+                <img id="image-preview" class="preview-media" alt="Selected media preview" />
+                <div id="overlay-stage" class="overlay-stage"></div>
+              </div>
               <div id="transform-box" class="transform-box">
                 <span class="transform-handle nw" data-handle="nw"></span>
                 <span class="transform-handle ne" data-handle="ne"></span>
@@ -257,6 +259,7 @@
                   <div id="timeline-ruler" class="timeline-ruler"></div>
                   <div id="track-lanes" class="track-lanes"></div>
                   <div id="timeline-drop-indicator" class="timeline-drop-indicator" hidden><span></span></div>
+                  <div id="timeline-marquee" class="timeline-marquee" hidden></div>
                   <div id="playhead" class="playhead" title="Drag playhead">
                     <span></span>
                   </div>

@@ -258,7 +258,7 @@ function blurRegionForEffect(canvas, effect, padding = 0) {
   };
 }
 
-function buildInterpolationExpression(values) {
+function buildInterpolationExpression(values, timeVar = "t") {
   const build = (index) => {
     if (index >= values.length - 1) {
       return filterNumber(values[values.length - 1].value);
@@ -268,11 +268,11 @@ function buildInterpolationExpression(values) {
     const span = Math.max(0.0001, next.time - current.time);
     const linear =
       `${filterNumber(current.value)}+(${filterNumber(next.value - current.value)})*` +
-      `(t-${filterNumber(current.time)})/${filterNumber(span)}`;
+      `(${timeVar}-${filterNumber(current.time)})/${filterNumber(span)}`;
     if (index === 0) {
-      return `if(lt(t\\,${filterNumber(current.time)})\\,${filterNumber(current.value)}\\,if(lte(t\\,${filterNumber(next.time)})\\,${linear}\\,${build(index + 1)}))`;
+      return `if(lt(${timeVar}\\,${filterNumber(current.time)})\\,${filterNumber(current.value)}\\,if(lte(${timeVar}\\,${filterNumber(next.time)})\\,${linear}\\,${build(index + 1)}))`;
     }
-    return `if(lte(t\\,${filterNumber(next.time)})\\,${linear}\\,${build(index + 1)})`;
+    return `if(lte(${timeVar}\\,${filterNumber(next.time)})\\,${linear}\\,${build(index + 1)})`;
   };
   return build(0);
 }
@@ -285,23 +285,23 @@ function blurExpression(points, field) {
 }
 
 // For x/y: raw values are 0-100, FFmpeg needs 0-1 ratio
-function textPositionExpression(points, field) {
+function textPositionExpression(points, field, timeVar = "t") {
   if (points.length === 0) return "0";
   const values = points.map((point) => ({
     time: Number(point.time),
     value: Number(point[field]) / 100,
   }));
-  return buildInterpolationExpression(values);
+  return buildInterpolationExpression(values, timeVar);
 }
 
 // For scale and other raw values that should NOT be divided by 100
-function rawValueExpression(points, field) {
+function rawValueExpression(points, field, timeVar = "t") {
   if (points.length === 0) return "1";
   const values = points.map((point) => ({
     time: Number(point.time),
     value: Number(point[field]),
   }));
-  return buildInterpolationExpression(values);
+  return buildInterpolationExpression(values, timeVar);
 }
 
 function textPositionPointsForClip(clip) {
@@ -331,13 +331,14 @@ function mediaTransformPointsForClip(clip) {
   const duration = Math.max(clip.sourceOut || 0, clip.assetDuration || 0, clipDuration(clip));
   const sourceStart = Number(clip.sourceIn) || 0;
   const sourceEnd = Number(clip.sourceOut) || sourceStart + clipDuration(clip);
+  const speed = clip.type === "video" ? clipSpeed(clip) : 1;
   const keyframes = normalizeMediaKeyframes(clip.keyframes, duration, clip.transform, clip.trackId);
   return [
     { time: Number(clip.start), transform: mediaTransformAt(clip, Number(clip.start)) },
     ...keyframes
       .filter((keyframe) => keyframe.time >= sourceStart && keyframe.time <= sourceEnd)
       .map((keyframe) => ({
-        time: Number(clip.start) + (keyframe.time - sourceStart),
+        time: Number(clip.start) + (keyframe.time - sourceStart) / speed,
         transform: keyframe.transform,
       })),
     { time: clipEnd(clip), transform: mediaTransformAt(clip, clipEnd(clip)) },
@@ -529,32 +530,15 @@ async function buildExportPlan(project, temporaryPaths) {
     const isStaticScale = scalePoints.every(
       (p) => Math.abs(p.val - firstScale) < 0.0001,
     );
-
-    let scaleAndFrame;
-    if (isStaticScale) {
-      const targetWidth = Math.max(2, Math.trunc((canvas.width * firstScale) / 2) * 2);
-      const targetHeight = Math.max(2, Math.trunc((canvas.height * firstScale) / 2) * 2);
-      scaleAndFrame =
-        transform.fitMode === "fill"
-          ? `scale=w=${targetWidth}:h=${targetHeight}:` +
-            "force_original_aspect_ratio=increase:force_divisible_by=2," +
-            `crop=w=${targetWidth}:h=${targetHeight}:x='(iw-${targetWidth})/2':` +
-            `y='(ih-${targetHeight})/2'`
-          : `scale=w=${targetWidth}:h=${targetHeight}:` +
-            "force_original_aspect_ratio=decrease:force_divisible_by=2";
-    } else {
-      const scaleExpression = rawValueExpression(scalePoints, "val");
-      const targetWidthExpr = `max(2\\,trunc(${canvas.width}*(${scaleExpression})/2)*2)`;
-      const targetHeightExpr = `max(2\\,trunc(${canvas.height}*(${scaleExpression})/2)*2)`;
-      scaleAndFrame =
-        transform.fitMode === "fill"
-          ? `scale=w='${targetWidthExpr}':h='${targetHeightExpr}':` +
-            "force_original_aspect_ratio=increase:force_divisible_by=2:eval=frame," +
-            `crop=w='${targetWidthExpr}':h='${targetHeightExpr}':x='(iw-${targetWidthExpr})/2':` +
-            `y='(ih-${targetHeightExpr})/2'`
-          : `scale=w='${targetWidthExpr}':h='${targetHeightExpr}':` +
-            "force_original_aspect_ratio=decrease:force_divisible_by=2:eval=frame";
-    }
+    const xPoints = transformPoints.map((p) => ({ time: p.time, x: p.transform.x }));
+    const yPoints = transformPoints.map((p) => ({ time: p.time, y: p.transform.y }));
+    const isStaticX = xPoints.every(
+      (p) => Math.abs(p.x - (xPoints[0]?.x ?? transform.x)) < 0.0001,
+    );
+    const isStaticY = yPoints.every(
+      (p) => Math.abs(p.y - (yPoints[0]?.y ?? transform.y)) < 0.0001,
+    );
+    const isAnimatedTransform = !isStaticScale || !isStaticX || !isStaticY;
 
     const horizontalFactor = 1 - transform.crop.left - transform.crop.right;
     const verticalFactor = 1 - transform.crop.top - transform.crop.bottom;
@@ -579,52 +563,156 @@ async function buildExportPlan(project, temporaryPaths) {
         ? "0"
         : `(${filterNumber(transform.crop.top - transform.crop.bottom)})*` +
           `h/${filterNumber(verticalFactor)}/2`;
-    // For overlay filter, t is global timeline time — use original transformPoints times.
-    const xPoints = transformPoints.map((p) => ({ time: p.time, x: p.transform.x }));
-    const yPoints = transformPoints.map((p) => ({ time: p.time, y: p.transform.y }));
-    const xExpression = textPositionExpression(xPoints, "x");
-    const yExpression = textPositionExpression(yPoints, "y");
-
     const colorFilter = colorAdjustmentFilter(clip);
     const fIn = Math.min(clipLength / 2, Math.max(0, Number(clip.fadeIn) || 0));
     const fOut = Math.min(clipLength / 2, Math.max(0, Number(clip.fadeOut) || 0));
     const hasFade = fIn > 0.001 || fOut > 0.001;
     const hasSpeed = Math.abs(speed - 1) > 0.001;
 
-    const layerFilters = [`trim=duration=${filterNumber(asset.type === "image" ? clipLength : srcLen)}`];
-    if (hasSpeed || hasFade) {
-      layerFilters.push(
+    if (isAnimatedTransform) {
+      // True floating-point sub-pixel pan/zoom via perspective (eval=frame, cubic).
+      // Eliminates integer-pixel snapping & jitter while running at native 1x resolution.
+      const padW = canvas.width + 2;
+      const padH = canvas.height + 2;
+      const frameTimeVar = `((in-1)/${fps})`;
+      const scaleExpr = isStaticScale
+        ? filterNumber(firstScale)
+        : rawValueExpression(scalePoints, "val", frameTimeVar);
+      const localXPoints = localTransformPoints.map((p) => ({
+        time: p.time,
+        x: p.transform.x,
+      }));
+      const localYPoints = localTransformPoints.map((p) => ({
+        time: p.time,
+        y: p.transform.y,
+      }));
+      const localXExpr = isStaticX
+        ? filterNumber((localXPoints[0]?.x ?? transform.x) / 100)
+        : textPositionExpression(localXPoints, "x", frameTimeVar);
+      const localYExpr = isStaticY
+        ? filterNumber((localYPoints[0]?.y ?? transform.y) / 100)
+        : textPositionExpression(localYPoints, "y", frameTimeVar);
+
+      const baseScale =
+        transform.fitMode === "fill"
+          ? `scale=w=${canvas.width}:h=${canvas.height}:` +
+            "force_original_aspect_ratio=increase:flags=bicubic," +
+            `crop=w=${canvas.width}:h=${canvas.height}:x='round((iw-${canvas.width})/2)':` +
+            `y='round((ih-${canvas.height})/2)'`
+          : `scale=w=${canvas.width}:h=${canvas.height}:` +
+            "force_original_aspect_ratio=decrease:flags=bicubic";
+
+      // Pad into (W+2)x(H+2) with >=1px transparent margin on all 4 sides so
+      // perspective edge-clamping samples pure transparency (0x00000000).
+      const padToFrame = hasCrop
+        ? `pad=w=${padW}:h=${padH}:` +
+          `x='max(1\\,min(ow-iw-1\\,round((ow-iw/${filterNumber(horizontalFactor)})/2+iw*${filterNumber(transform.crop.left)}/${filterNumber(horizontalFactor)})))':` +
+          `y='max(1\\,min(oh-ih-1\\,round((oh-ih/${filterNumber(verticalFactor)})/2+ih*${filterNumber(transform.crop.top)}/${filterNumber(verticalFactor)})))':` +
+          "color=0x00000000"
+        : `pad=w=${padW}:h=${padH}:x='round((ow-iw)/2)':y='round((oh-ih)/2)':color=0x00000000`;
+
+      const cxExpr = `1+${canvas.width}*(${localXExpr})`;
+      const cyExpr = `1+${canvas.height}*(${localYExpr})`;
+      const halfWExpr = `(W/2)*(${scaleExpr})`;
+      const halfHExpr = `(H/2)*(${scaleExpr})`;
+      const xLeft = `${cxExpr}-${halfWExpr}`;
+      const xRight = `${cxExpr}+${halfWExpr}`;
+      const yTop = `${cyExpr}-${halfHExpr}`;
+      const yBottom = `${cyExpr}+${halfHExpr}`;
+      const perspectiveFilter =
+        `perspective=` +
+        `x0='${xLeft}':y0='${yTop}':` +
+        `x1='${xRight}':y1='${yTop}':` +
+        `x2='${xLeft}':y2='${yBottom}':` +
+        `x3='${xRight}':y3='${yBottom}':` +
+        "sense=destination:eval=frame:interpolation=cubic";
+
+      const srcFilters = [
+        `trim=duration=${filterNumber(asset.type === "image" ? clipLength : srcLen)}`,
         hasSpeed
           ? `setpts=(PTS-STARTPTS)/${filterNumber(speed)}`
           : "setpts=PTS-STARTPTS",
+        `fps=${fps}`,
+        baseScale,
+      ];
+      if (crop) srcFilters.push(crop);
+      if (colorFilter) srcFilters.push(colorFilter);
+      srcFilters.push(
+        "format=rgba",
+        "setsar=1",
+        padToFrame,
+        perspectiveFilter,
+        `crop=${canvas.width}:${canvas.height}:1:1`,
+      );
+      if (fIn > 0.001) {
+        srcFilters.push(`fade=t=in:st=0:d=${filterNumber(fIn)}:alpha=1`);
+      }
+      if (fOut > 0.001) {
+        srcFilters.push(
+          `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
+        );
+      }
+      if (Number(clip.start) > 0.0001) {
+        srcFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
+      }
+      filters.push(`[${inputIndex}:v:0]${srcFilters.join(",")}[${layer}]`);
+      filters.push(
+        `[${currentVideo}][${layer}]overlay=x=0:y=0:` +
+          `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
+          `${filterNumber(clipEnd(clip))})'[${nextVideo}]`,
       );
     } else {
-      layerFilters.push(`setpts=PTS-STARTPTS+${filterNumber(clip.start)}/TB`);
-    }
-    layerFilters.push(`fps=${fps}`, scaleAndFrame);
-    if (crop) layerFilters.push(crop);
-    if (colorFilter) layerFilters.push(colorFilter);
-    layerFilters.push("setsar=1");
-    if (asset.type === "image" || hasFade) layerFilters.push("format=rgba");
-    if (fIn > 0.001) {
-      layerFilters.push(`fade=t=in:st=0:d=${filterNumber(fIn)}:alpha=1`);
-    }
-    if (fOut > 0.001) {
-      layerFilters.push(
-        `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
+      const targetWidth = Math.max(2, Math.trunc((canvas.width * firstScale) / 2) * 2);
+      const targetHeight = Math.max(2, Math.trunc((canvas.height * firstScale) / 2) * 2);
+      const scaleAndFrame =
+        transform.fitMode === "fill"
+          ? `scale=w=${targetWidth}:h=${targetHeight}:` +
+            "force_original_aspect_ratio=increase:force_divisible_by=2:flags=bicubic," +
+            `crop=w=${targetWidth}:h=${targetHeight}:x='(iw-${targetWidth})/2':` +
+            `y='(ih-${targetHeight})/2'`
+          : `scale=w=${targetWidth}:h=${targetHeight}:` +
+            "force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic";
+      const xExpression = textPositionExpression(xPoints, "x");
+      const yExpression = textPositionExpression(yPoints, "y");
+      const needsLocalTime = hasSpeed || hasFade;
+
+      const layerFilters = [
+        `trim=duration=${filterNumber(asset.type === "image" ? clipLength : srcLen)}`,
+      ];
+      if (needsLocalTime) {
+        layerFilters.push(
+          hasSpeed
+            ? `setpts=(PTS-STARTPTS)/${filterNumber(speed)}`
+            : "setpts=PTS-STARTPTS",
+        );
+      } else {
+        layerFilters.push(`setpts=PTS-STARTPTS+${filterNumber(clip.start)}/TB`);
+      }
+      layerFilters.push(`fps=${fps}`, scaleAndFrame);
+      if (crop) layerFilters.push(crop);
+      if (colorFilter) layerFilters.push(colorFilter);
+      layerFilters.push("setsar=1");
+      if (asset.type === "image" || hasFade) layerFilters.push("format=rgba");
+      if (fIn > 0.001) {
+        layerFilters.push(`fade=t=in:st=0:d=${filterNumber(fIn)}:alpha=1`);
+      }
+      if (fOut > 0.001) {
+        layerFilters.push(
+          `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
+        );
+      }
+      if (needsLocalTime && Number(clip.start) > 0.0001) {
+        layerFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
+      }
+      filters.push(`[${inputIndex}:v:0]${layerFilters.join(",")}[${layer}]`);
+      filters.push(
+        `[${currentVideo}][${layer}]overlay=` +
+          `x='round(W*(${xExpression})-w/2+${xOffset})':` +
+          `y='round(H*(${yExpression})-h/2+${yOffset})':` +
+          `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
+          `${filterNumber(clipEnd(clip))})'[${nextVideo}]`,
       );
     }
-    if ((hasSpeed || hasFade) && Number(clip.start) > 0.0001) {
-      layerFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
-    }
-    filters.push(`[${inputIndex}:v:0]${layerFilters.join(",")}[${layer}]`);
-    filters.push(
-      `[${currentVideo}][${layer}]overlay=` +
-        `x='W*(${xExpression})-w/2+${xOffset}':` +
-        `y='H*(${yExpression})-h/2+${yOffset}':` +
-        `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
-        `${filterNumber(clipEnd(clip))})'[${nextVideo}]`,
-    );
     currentVideo = nextVideo;
 
     if (
@@ -819,6 +907,19 @@ async function exportProject(project, outputPath, options = {}) {
   }
 
   fs.mkdirSync(path.dirname(output), { recursive: true });
+  try {
+    const statFs = fs.statfsSync(path.dirname(output));
+    const freeBytes = Number(statFs.bavail) * Number(statFs.bsize);
+    const minNeededBytes = Math.max(10 * 1024 * 1024, Math.round(projectDuration(project) * 200 * 1024));
+    if (Number.isFinite(freeBytes) && freeBytes > 0 && freeBytes < minNeededBytes) {
+      const freeMb = Math.floor(freeBytes / (1024 * 1024));
+      throw new Error(
+        `Insufficient free disk space in output folder (${freeMb} MB available). Free up space before exporting.`,
+      );
+    }
+  } catch (error) {
+    if (/Insufficient free disk space/.test(error.message)) throw error;
+  }
   const temporaryPaths = makeTemporaryPaths(output);
   const plan = await buildExportPlan(project, temporaryPaths);
   const quality = exportQualityPreset(options.quality);

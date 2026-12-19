@@ -101,6 +101,7 @@ const elements = {
   selectedName: document.querySelector("#selected-name"),
   viewport: document.querySelector("#preview-viewport"),
   previewFullscreen: document.querySelector("#preview-fullscreen"),
+  previewStage: document.querySelector("#preview-stage"),
   compositionSurface: document.querySelector("#composition-surface"),
   overlayStage: document.querySelector("#overlay-stage"),
   previewEmpty: document.querySelector("#preview-empty"),
@@ -137,6 +138,7 @@ const elements = {
   trackLanes: document.querySelector("#track-lanes"),
   playhead: document.querySelector("#playhead"),
   timelineDropIndicator: document.querySelector("#timeline-drop-indicator"),
+  timelineMarquee: document.querySelector("#timeline-marquee"),
   textDialog: document.querySelector("#text-dialog"),
   textForm: document.querySelector("#text-form"),
   textDialogTitle: document.querySelector("#text-dialog-title"),
@@ -180,9 +182,11 @@ const state = {
   tracks: [{ id: "v1", name: "V1", kind: "video" }],
   activeTrackId: "v1",
   selectedClipId: null,
+  selectedClipIds: new Set(),
   playhead: 0,
   pixelsPerSecond: 90,
   timelineDrag: null,
+  marqueeDrag: null,
   trackDrag: null,
   assetDragPath: null,
   suppressTrackClick: false,
@@ -204,6 +208,7 @@ const state = {
   clipboard: null,
   statusTimer: null,
   exportInProgress: false,
+  exportStartTime: 0,
   lastExportPath: null,
   canvas: null,
   fps: null,
@@ -227,6 +232,30 @@ function selectedAsset() {
 
 function selectedClip() {
   return state.clips.find((clip) => clip.id === state.selectedClipId) || null;
+}
+
+function isClipSelected(clipId) {
+  return clipId === state.selectedClipId || state.selectedClipIds.has(clipId);
+}
+
+function setSingleSelectedClip(clipId) {
+  state.selectedClipId = clipId || null;
+  state.selectedClipIds = clipId ? new Set([clipId]) : new Set();
+}
+
+function clearSelectedClips() {
+  state.selectedClipId = null;
+  state.selectedClipIds = new Set();
+}
+
+function selectAllClips() {
+  if (state.clips.length === 0) return;
+  state.selectedClipIds = new Set(state.clips.map((clip) => clip.id));
+  state.selectedClipId = state.clips[0].id;
+  state.timelinePreview = true;
+  renderTimeline();
+  updateTimelineControls();
+  showStatus(`Selected all ${state.clips.length} clips`);
 }
 
 function assetForClip(clip) {
@@ -359,8 +388,8 @@ function updateCanvasSurface() {
     height = availableHeight;
     width = height * ratio;
   }
-  elements.compositionSurface.style.width = `${Math.round(width)}px`;
-  elements.compositionSurface.style.height = `${Math.round(height)}px`;
+  elements.previewStage.style.width = `${Math.round(width)}px`;
+  elements.previewStage.style.height = `${Math.round(height)}px`;
   elements.canvasLandscape.classList.toggle(
     "active",
     canvas.orientation === "landscape",
@@ -491,6 +520,9 @@ function restoreEditingState(snapshot) {
   state.activeTrackId = snapshot.activeTrackId;
   state.selectedPath = snapshot.selectedPath;
   state.selectedClipId = snapshot.selectedClipId;
+  state.selectedClipIds = snapshot.selectedClipId
+    ? new Set([snapshot.selectedClipId])
+    : new Set();
   state.playhead = snapshot.playhead;
   state.pixelsPerSecond = snapshot.pixelsPerSecond;
   state.timelinePreview = snapshot.timelinePreview;
@@ -735,6 +767,7 @@ async function exportTimeline() {
   const canvas = currentCanvas();
   const fps = currentFps();
   state.exportInProgress = true;
+  state.exportStartTime = 0;
   updateEditControls();
   elements.exportTitle.textContent = `Rendering ${canvas.resolution}p ${fps}fps video`;
   elements.exportProgress.hidden = false;
@@ -829,20 +862,40 @@ function pasteClipboardClip() {
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
-  const minutes = Math.floor(seconds / 60);
-  const remainder = Math.floor(seconds % 60);
+  const whole = Math.floor(seconds);
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const remainder = whole % 60;
+  if (hours > 0) {
+    return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
+  }
   return `${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
+}
+
+function formatEta(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 1) return "< 1s";
+  const rounded = Math.ceil(seconds);
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  if (hours > 0) return `~${hours}h ${minutes}m`;
+  if (minutes > 0) return `~${minutes}m ${secs}s`;
+  return `~${secs}s`;
 }
 
 function formatTimelineTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00.00";
-  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
   const remainder = seconds % 60;
+  if (hours > 0) {
+    return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${remainder.toFixed(2).padStart(5, "0")}`;
+  }
   return `${String(minutes).padStart(2, "0")}:${remainder.toFixed(2).padStart(5, "0")}`;
 }
 
 function applyTransform() {
-  elements.compositionSurface.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+  elements.previewStage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
   elements.zoomValue.textContent = `${Math.round(state.zoom * 100)}%`;
 }
 
@@ -864,6 +917,14 @@ function mediaFramePercent(clip) {
 
 function colorCssFilter(clip) {
   const color = Timeline.normalizeColorAdjustment(clip?.colorAdjustment);
+  if (
+    Math.abs(color.brightness) <= 0.001 &&
+    Math.abs(color.contrast - 100) <= 0.001 &&
+    Math.abs(color.saturation - 100) <= 0.001 &&
+    Math.abs(color.warmth) <= 0.001
+  ) {
+    return "none";
+  }
   const brightness = Math.max(0, 100 + color.brightness);
   const contrast = Math.max(0, color.contrast);
   const saturation = Math.max(0, color.saturation);
@@ -894,24 +955,69 @@ function clipFadeFactor(clip, time = state.playhead) {
   return factor;
 }
 
+function setStyleIfChanged(element, property, value) {
+  if (element.style[property] !== value) {
+    element.style[property] = value;
+  }
+}
+
 function applyMediaClipStyle(element, clip) {
   const transform = Timeline.mediaTransformAt(clip, state.playhead);
   const frame = mediaFramePercent(clip);
-  element.classList.add("timeline-layer");
-  element.style.inset = "auto";
-  element.style.left = `${transform.x}%`;
-  element.style.top = `${transform.y}%`;
-  element.style.width = `${frame.width}%`;
-  element.style.height = `${frame.height}%`;
-  element.style.maxWidth = "none";
-  element.style.maxHeight = "none";
-  element.style.objectFit = transform.fitMode === "fill" ? "cover" : "fill";
-  element.style.transform = `translate(-50%, -50%) scale(${transform.scale})`;
-  element.style.clipPath =
-    `inset(${transform.crop.top * 100}% ${transform.crop.right * 100}% ` +
-    `${transform.crop.bottom * 100}% ${transform.crop.left * 100}%)`;
-  element.style.filter = colorCssFilter(clip);
-  element.style.opacity = String(clipFadeFactor(clip, state.playhead));
+  if (!element.classList.contains("timeline-layer")) {
+    element.classList.add("timeline-layer");
+  }
+  setStyleIfChanged(element, "inset", "auto");
+  setStyleIfChanged(element, "width", `${frame.width}%`);
+  setStyleIfChanged(element, "height", `${frame.height}%`);
+  setStyleIfChanged(element, "maxWidth", "none");
+  setStyleIfChanged(element, "maxHeight", "none");
+  setStyleIfChanged(
+    element,
+    "objectFit",
+    transform.fitMode === "fill" ? "cover" : "fill",
+  );
+  setStyleIfChanged(
+    element,
+    "willChange",
+    mediaHasKeyframes(clip) ? "transform" : "auto",
+  );
+  const cw = elements.compositionSurface.clientWidth;
+  const ch = elements.compositionSurface.clientHeight;
+  if (cw > 0 && ch > 0) {
+    const elW = (frame.width / 100) * cw;
+    const elH = (frame.height / 100) * ch;
+    const tx = (transform.x / 100) * cw - elW / 2;
+    const ty = (transform.y / 100) * ch - elH / 2;
+    setStyleIfChanged(element, "left", "0px");
+    setStyleIfChanged(element, "top", "0px");
+    element.style.transform =
+      `translate3d(${tx.toFixed(3)}px, ${ty.toFixed(3)}px, 0) ` +
+      `scale3d(${transform.scale}, ${transform.scale}, 1)`;
+  } else {
+    setStyleIfChanged(element, "left", `${transform.x}%`);
+    setStyleIfChanged(element, "top", `${transform.y}%`);
+    element.style.transform = `translate(-50%, -50%) scale(${transform.scale})`;
+  }
+  const hasCrop =
+    transform.crop.top > 0.0001 ||
+    transform.crop.right > 0.0001 ||
+    transform.crop.bottom > 0.0001 ||
+    transform.crop.left > 0.0001;
+  setStyleIfChanged(
+    element,
+    "clipPath",
+    hasCrop
+      ? `inset(${transform.crop.top * 100}% ${transform.crop.right * 100}% ` +
+          `${transform.crop.bottom * 100}% ${transform.crop.left * 100}%)`
+      : "none",
+  );
+  setStyleIfChanged(element, "filter", colorCssFilter(clip));
+  setStyleIfChanged(
+    element,
+    "opacity",
+    String(clipFadeFactor(clip, state.playhead)),
+  );
 }
 
 function resetMediaClipStyle(element) {
@@ -926,6 +1032,7 @@ function resetMediaClipStyle(element) {
     "maxHeight",
     "objectFit",
     "transform",
+    "willChange",
     "clipPath",
     "filter",
     "opacity",
@@ -960,12 +1067,10 @@ function textKeyframeCount(clip) {
 function textHasKeyframeAtPlayhead(clip) {
   if (!clip || clip.type !== "text" || !Array.isArray(clip.keyframes))
     return false;
-  const sourceTime = Timeline.snapFrameTime(
-    clamp(
-      clip.sourceIn + state.playhead - clip.start,
-      0,
-      clip.assetDuration || clip.sourceOut,
-    ),
+  const sourceTime = clamp(
+    clip.sourceIn + state.playhead - clip.start,
+    0,
+    clip.assetDuration || clip.sourceOut,
   );
   return clip.keyframes.some(
     (keyframe) => Math.abs(keyframe.time - sourceTime) <= 0.0334,
@@ -987,12 +1092,10 @@ function mediaHasKeyframeAtPlayhead(clip) {
     !Array.isArray(clip.keyframes)
   )
     return false;
-  const sourceTime = Timeline.snapFrameTime(
-    clamp(
-      clip.sourceIn + state.playhead - clip.start,
-      0,
-      clip.assetDuration || clip.sourceOut,
-    ),
+  const sourceTime = clamp(
+    clip.sourceIn + (state.playhead - clip.start) * Timeline.clipSpeed(clip),
+    0,
+    clip.assetDuration || clip.sourceOut,
   );
   return clip.keyframes.some(
     (keyframe) => Math.abs(keyframe.time - sourceTime) <= 0.0334,
@@ -1802,13 +1905,16 @@ function addSelectedAssetToTimeline() {
   insertAssetToTrack(asset, track.id);
 }
 
+const RULER_STEPS = [
+  0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600,
+];
+
 function rulerStep() {
-  if (state.pixelsPerSecond >= 180) return 0.5;
-  if (state.pixelsPerSecond >= 90) return 1;
-  if (state.pixelsPerSecond >= 55) return 2;
-  if (state.pixelsPerSecond >= 20) return 5;
-  if (state.pixelsPerSecond >= 8) return 10;
-  return 30;
+  const minLabelPixels = 76;
+  for (const step of RULER_STEPS) {
+    if (step * state.pixelsPerSecond >= minLabelPixels) return step;
+  }
+  return 3600;
 }
 
 function updateTimelineControls() {
@@ -1841,9 +1947,13 @@ function updateTimelineControls() {
   updateEditControls();
 }
 
-function updatePlayheadVisual() {
+function updatePlayheadVisual(lightweight = false) {
   elements.playhead.style.left = `${state.playhead * state.pixelsPerSecond}px`;
-  updateTimelineControls();
+  if (lightweight) {
+    elements.timelineTimecode.textContent = formatTimelineTime(state.playhead);
+  } else {
+    updateTimelineControls();
+  }
   if (document.fullscreenElement) {
     const duration = projectDuration();
     elements.fullscreenTime.textContent = formatTimelineTime(state.playhead);
@@ -1855,23 +1965,28 @@ function updatePlayheadVisual() {
 
 function renderRuler(totalSeconds) {
   elements.timelineRuler.replaceChildren();
-  const step = rulerStep();
+  const majorStep = rulerStep();
+  const showMinor = majorStep * state.pixelsPerSecond >= 40;
+  const step = showMinor ? majorStep / 2 : majorStep;
+  const fragment = document.createDocumentFragment();
 
-  for (let time = 0; time <= totalSeconds + step / 2; time += step) {
+  for (let index = 0; ; index += 1) {
+    const time = Math.round(index * step * 1000) / 1000;
+    if (time > totalSeconds + step / 2) break;
+    const major = !showMinor || index % 2 === 0;
     const tick = document.createElement("div");
-    const rounded = Math.round(time * 1000) / 1000;
-    const major = Math.abs(rounded - Math.round(rounded)) < 0.001;
     tick.className = `ruler-tick${major ? " major" : ""}`;
-    tick.style.left = `${rounded * state.pixelsPerSecond}px`;
+    tick.style.left = `${time * state.pixelsPerSecond}px`;
 
     if (major) {
       const label = document.createElement("span");
-      label.textContent = formatTime(rounded);
+      label.textContent = formatTime(time);
       tick.append(label);
     }
 
-    elements.timelineRuler.append(tick);
+    fragment.append(tick);
   }
+  elements.timelineRuler.append(fragment);
 }
 
 function beginClipDrag(event, clipId, mode) {
@@ -1880,13 +1995,35 @@ function beginClipDrag(event, clipId, mode) {
 
   event.preventDefault();
   event.stopPropagation();
-  state.selectedClipId = clipId;
+
+  if (mode === "move" && event.shiftKey) {
+    if (isClipSelected(clipId)) {
+      state.selectedClipIds.delete(clipId);
+      state.selectedClipId = [...state.selectedClipIds][0] || null;
+    } else {
+      if (state.selectedClipId) state.selectedClipIds.add(state.selectedClipId);
+      state.selectedClipIds.add(clipId);
+      state.selectedClipId = clipId;
+    }
+    renderTimeline();
+    updateTimelineControls();
+    return;
+  }
+
+  if (mode !== "move" || !isClipSelected(clipId)) {
+    setSingleSelectedClip(clipId);
+  } else {
+    state.selectedClipId = clipId;
+    state.selectedClipIds.add(clipId);
+  }
+
   state.activeTrackId = clip.trackId;
   state.timelinePreview = true;
   state.timelineDrag = {
     mode,
     startX: event.clientX,
     clipId,
+    selectedIds: new Set(state.selectedClipIds),
     baseClip: { ...clip },
     baseClips: state.clips.map((candidate) => ({ ...candidate })),
   };
@@ -2121,10 +2258,17 @@ function renderTrackStructure() {
     lane.addEventListener("pointerdown", (event) => {
       if (event.target !== lane || event.button !== 0) return;
       event.preventDefault();
-      state.selectedClipId = null;
+      clearSelectedClips();
       state.activeTrackId = track.id;
       state.timelinePreview = true;
-      state.timelineDrag = { mode: "playhead" };
+      const contentRect = elements.timelineContent.getBoundingClientRect();
+      state.marqueeDrag = {
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        startX: event.clientX - contentRect.left,
+        startY: event.clientY - contentRect.top,
+        active: false,
+      };
       setPlayhead(timelineTimeFromPointer(event));
       renderTimeline();
     });
@@ -2152,11 +2296,13 @@ function renderClips() {
 
     const element = document.createElement("div");
     element.className = `timeline-clip ${clip.type}`;
-    element.classList.toggle("selected", clip.id === state.selectedClipId);
+    element.classList.toggle("selected", isClipSelected(clip.id));
     element.classList.toggle(
       "dragging",
-      state.timelineDrag?.clipId === clip.id &&
-        state.timelineDrag.mode !== "playhead",
+      state.timelineDrag &&
+        state.timelineDrag.mode !== "playhead" &&
+        (state.timelineDrag.clipId === clip.id ||
+          state.timelineDrag.selectedIds?.has(clip.id)),
     );
     element.style.left = `${clip.start * state.pixelsPerSecond}px`;
     element.style.width = `${Math.max(9, Timeline.clipDuration(clip) * state.pixelsPerSecond)}px`;
@@ -2340,9 +2486,23 @@ function splitAtPlayhead() {
 }
 
 function deleteSelectedClip() {
+  if (state.selectedClipIds.size > 1) {
+    state.clips = Timeline.deleteClips(state.clips, state.selectedClipIds);
+    clearSelectedClips();
+    state.playhead = Math.min(
+      state.playhead,
+      Timeline.timelineEnd(state.clips),
+    );
+    elements.video.pause();
+    renderTimeline();
+    renderComposition();
+    commitEdit();
+    return;
+  }
+
   if (state.selectedClipId) {
     state.clips = Timeline.deleteClip(state.clips, state.selectedClipId);
-    state.selectedClipId = null;
+    clearSelectedClips();
     state.playhead = Math.min(
       state.playhead,
       Timeline.timelineEnd(state.clips),
@@ -2442,6 +2602,62 @@ function endTimelineResize() {
   elements.timelineResizer.classList.remove("dragging");
 }
 
+function updateMarqueeSelection(event) {
+  const drag = state.marqueeDrag;
+  if (!drag) return;
+  const dist = Math.hypot(
+    event.clientX - drag.startClientX,
+    event.clientY - drag.startClientY,
+  );
+  if (!drag.active && dist < 5) return;
+  drag.active = true;
+
+  const contentRect = elements.timelineContent.getBoundingClientRect();
+  const curX = event.clientX - contentRect.left;
+  const curY = event.clientY - contentRect.top;
+  const left = Math.min(drag.startX, curX);
+  const top = Math.min(drag.startY, curY);
+  const width = Math.abs(curX - drag.startX);
+  const height = Math.abs(curY - drag.startY);
+
+  elements.timelineMarquee.hidden = false;
+  elements.timelineMarquee.style.left = `${left}px`;
+  elements.timelineMarquee.style.top = `${top}px`;
+  elements.timelineMarquee.style.width = `${width}px`;
+  elements.timelineMarquee.style.height = `${height}px`;
+
+  const boxLeft = Math.min(drag.startClientX, event.clientX);
+  const boxRight = Math.max(drag.startClientX, event.clientX);
+  const boxTop = Math.min(drag.startClientY, event.clientY);
+  const boxBottom = Math.max(drag.startClientY, event.clientY);
+
+  const nextSelected = new Set();
+  for (const clipEl of elements.trackLanes.querySelectorAll(".timeline-clip")) {
+    const r = clipEl.getBoundingClientRect();
+    const hits =
+      r.right >= boxLeft &&
+      r.left <= boxRight &&
+      r.bottom >= boxTop &&
+      r.top <= boxBottom;
+    clipEl.classList.toggle("selected", hits);
+    if (hits) nextSelected.add(clipEl.dataset.clipId);
+  }
+  state.selectedClipIds = nextSelected;
+  state.selectedClipId = [...nextSelected][0] || null;
+  updateTimelineControls();
+}
+
+function endMarqueeSelection() {
+  if (!state.marqueeDrag) return;
+  const wasActive = state.marqueeDrag.active;
+  state.marqueeDrag = null;
+  elements.timelineMarquee.hidden = true;
+  if (wasActive) {
+    renderTimeline();
+    updateTimelineControls();
+  }
+}
+
 function handleTimelinePointerMove(event) {
   const drag = state.timelineDrag;
   if (!drag) return;
@@ -2454,7 +2670,18 @@ function handleTimelinePointerMove(event) {
 
   const delta = (event.clientX - drag.startX) / state.pixelsPerSecond;
   const otherClips = state.clips.filter((c) => c.id !== drag.clipId);
-  if (drag.mode === "move") {
+  if (drag.mode === "move" && drag.selectedIds && drag.selectedIds.size > 1) {
+    const ids = drag.selectedIds;
+    const minBaseStart = Math.min(
+      ...drag.baseClips.filter((c) => ids.has(c.id)).map((c) => c.start),
+    );
+    const clampedDelta = Math.max(-minBaseStart, delta);
+    state.clips = drag.baseClips.map((c) =>
+      ids.has(c.id)
+        ? { ...c, start: Math.round(Math.max(0, c.start + clampedDelta) * 10000) / 10000 }
+        : c,
+    );
+  } else if (drag.mode === "move") {
     const lane = document
       .elementFromPoint(event.clientX, event.clientY)
       ?.closest(".track-lane");
@@ -2497,10 +2724,11 @@ function handleTimelinePointerMove(event) {
     );
   } else if (drag.mode === "trim-left") {
     const targetTime = drag.baseClip.start + delta;
+    const liveMagnetic = drag.baseClip.trackId === "v1";
     state.clips = Timeline.trimClipLeft(
       drag.baseClips,
       drag.clipId,
-      state.timelineSnapEnabled
+      state.timelineSnapEnabled && !liveMagnetic
         ? Timeline.smartSnapTime(
             targetTime,
             state.pixelsPerSecond,
@@ -2508,14 +2736,15 @@ function handleTimelinePointerMove(event) {
             state.playhead,
           )
         : targetTime,
-      false,
+      liveMagnetic,
     );
   } else if (drag.mode === "trim-right") {
     const targetTime = Timeline.clipEnd(drag.baseClip) + delta;
+    const liveMagnetic = drag.baseClip.trackId === "v1";
     state.clips = Timeline.trimClipRight(
       drag.baseClips,
       drag.clipId,
-      state.timelineSnapEnabled
+      state.timelineSnapEnabled && !liveMagnetic
         ? Timeline.smartSnapTime(
             targetTime,
             state.pixelsPerSecond,
@@ -2523,7 +2752,7 @@ function handleTimelinePointerMove(event) {
             state.playhead,
           )
         : targetTime,
-      false,
+      liveMagnetic,
     );
   }
 
@@ -2535,7 +2764,9 @@ function endTimelineDrag() {
   if (!state.timelineDrag) return;
   const completedDrag = state.timelineDrag;
   state.timelineDrag = null;
-  state.clips = Timeline.enforceMagneticV1(state.clips);
+  const preserveOrder =
+    completedDrag.mode === "trim-left" || completedDrag.mode === "trim-right";
+  state.clips = Timeline.enforceMagneticV1(state.clips, preserveOrder);
   renderTimeline();
   renderComposition();
   if (completedDrag.mode !== "playhead") commitEdit();
@@ -3060,7 +3291,12 @@ function renderComposition() {
         }
       });
       audio.addEventListener("timeupdate", () => {
-        if (baseClip?.type === "video" || audio !== playbackElement()) return;
+        if (
+          state.timelinePlaying ||
+          baseClip?.type === "video" ||
+          audio !== playbackElement()
+        )
+          return;
         if (audio.currentTime >= clip.sourceOut - 0.02) {
           audio.pause();
           state.playhead = Timeline.clipEnd(clip);
@@ -3154,6 +3390,16 @@ function renderComposition() {
   }
 
   if (baseClip?.type === "video") updatePlayback();
+  if (state.timelinePreview) {
+    const hasDuration = projectDuration() > 0;
+    elements.play.disabled = !hasDuration;
+    elements.seek.disabled = !hasDuration;
+    elements.seek.max = String(projectDuration());
+    elements.seek.value = String(state.playhead);
+    elements.currentTime.textContent = formatTime(state.playhead);
+    elements.duration.textContent = formatTime(projectDuration());
+    elements.play.textContent = state.timelinePlaying ? "❚❚" : "▶";
+  }
   updateTimelineControls();
   renderTransformBox();
 }
@@ -3576,7 +3822,7 @@ function beginMediaTransform(event) {
   if (!clip || event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
-  const transform = Timeline.normalizeTransform(clip.transform, clip.trackId);
+  const transform = Timeline.mediaTransformAt(clip, state.playhead);
   const rect = elements.compositionSurface.getBoundingClientRect();
   const centerX = rect.left + (transform.x / 100) * rect.width;
   const centerY = rect.top + (transform.y / 100) * rect.height;
@@ -4112,10 +4358,22 @@ window.anonEditor.onSaveProjectRequested(saveProject);
 window.anonEditor.onExportRequested(prepareExportDialog);
 window.anonEditor.onExportProgress(({ progress, stage }) => {
   if (!state.exportInProgress) return;
-  elements.exportProgress.value = clamp(Number(progress) || 0, 0, 1);
-  elements.exportStage.textContent = stage;
-  if (progress >= 1)
+  const pct = clamp(Number(progress) || 0, 0, 1);
+  elements.exportProgress.value = pct;
+  if (pct > 0 && !state.exportStartTime) {
+    state.exportStartTime = performance.now();
+  }
+  if (pct >= 1) {
     elements.exportTitle.textContent = "Verifying anonymous output";
+    elements.exportStage.textContent = stage;
+  } else if (pct >= 0.01 && state.exportStartTime > 0) {
+    const elapsedSec = (performance.now() - state.exportStartTime) / 1000;
+    const remainingSec = elapsedSec * ((1 - pct) / pct);
+    elements.exportStage.textContent =
+      `${stage} · ${Math.round(pct * 100)}% · Est. ${formatEta(remainingSec)} left`;
+  } else {
+    elements.exportStage.textContent = stage;
+  }
 });
 
 elements.video.addEventListener("loadedmetadata", () => {
@@ -4168,7 +4426,15 @@ function toggleTimelinePlayback() {
     pauseOverlayVideos();
     elements.play.textContent = "▶";
     updatePlayback();
+    updatePlayheadVisual(false);
+    renderTransformBox();
   } else {
+    const maxTime = projectDuration();
+    if (maxTime <= 0) return;
+    if (state.playhead >= maxTime - 0.01) {
+      state.playhead = 0;
+      renderComposition();
+    }
     state.timelinePlaying = true;
     lastTimelineTime = performance.now();
     elements.play.textContent = "❚❚";
@@ -4184,40 +4450,41 @@ function toggleTimelinePlayback() {
 function timelinePlaybackLoop(now) {
   if (!state.timelinePlaying) return;
 
-  const delta = (now - lastTimelineTime) / 1000;
+  const delta = Math.min(0.1, Math.max(0, (now - lastTimelineTime) / 1000));
   lastTimelineTime = now;
 
+  // Monotonic high-precision clock: never pull playhead backwards/forwards against
+  // Chromium's coarse video.currentTime ticks (which causes visible keyframe jitter).
+  state.playhead += delta;
   const media = playbackElement();
   if (media && !media.paused && media.readyState >= 2) {
     const clip = playbackClip(media);
-    if (
-      clip &&
-      media.currentTime >= clip.sourceIn &&
-      media.currentTime < clip.sourceOut - 0.02
-    ) {
-      state.playhead =
-        clip.start +
-        (media.currentTime - clip.sourceIn) / Timeline.clipSpeed(clip);
-    } else {
-      state.playhead += delta;
+    if (clip) {
+      const speed = Timeline.clipSpeed(clip);
+      const desired = clip.sourceIn + (state.playhead - clip.start) * speed;
+      if (
+        desired >= clip.sourceIn &&
+        desired < clip.sourceOut - 0.02 &&
+        Math.abs(media.currentTime - desired) > 0.35
+      ) {
+        media.currentTime = desired;
+      }
     }
-  } else {
-    state.playhead += delta;
   }
 
   const maxTime = Math.max(0, ...state.clips.map(Timeline.clipEnd));
   if (state.playhead >= maxTime) {
     state.playhead = maxTime;
     toggleTimelinePlayback();
-    updatePlayheadVisual();
+    updatePlayheadVisual(false);
     ensurePlayheadVisible();
     syncCompositionDuringPlayback();
     return;
   }
 
-  updatePlayheadVisual();
-  ensurePlayheadVisible();
   syncCompositionDuringPlayback();
+  updatePlayheadVisual(true);
+  ensurePlayheadVisible();
 
   timelinePlaybackFrame = requestAnimationFrame(timelinePlaybackLoop);
 }
@@ -4245,12 +4512,13 @@ elements.audio.addEventListener("pause", () => updatePlayback(elements.audio));
 elements.audio.addEventListener("ended", () => updatePlayback(elements.audio));
 
 async function togglePlayback() {
-  if (elements.play.disabled) return;
-
   if (state.timelinePreview) {
+    if (!state.timelinePlaying && projectDuration() <= 0) return;
     toggleTimelinePlayback();
     return;
   }
+
+  if (elements.play.disabled) return;
 
   const media = playbackElement();
   if (!media) return;
@@ -4398,6 +4666,7 @@ function flushPointerMove() {
   pendingPointerEvent = null;
   if (!event) return;
   handleTimelinePointerMove(event);
+  updateMarqueeSelection(event);
   updateTrackDrag(event);
   updateTextPosition(event);
   updateBlurTransform(event);
@@ -4412,6 +4681,7 @@ function finishPointerInteractions() {
   }
   pendingPointerEvent = null;
   endTimelineDrag();
+  endMarqueeSelection();
   endTrackDrag();
   endBlurTransform();
   endMediaTransform();
@@ -4424,6 +4694,7 @@ function finishPointerInteractions() {
 document.addEventListener("pointermove", (event) => {
   if (
     !state.timelineDrag &&
+    !state.marqueeDrag &&
     !state.trackDrag &&
     !state.textDrag &&
     !state.blurDrag &&
@@ -4432,7 +4703,9 @@ document.addEventListener("pointermove", (event) => {
   ) {
     return;
   }
-  if (state.timelineDrag || state.trackDrag) event.preventDefault();
+  if (state.timelineDrag || state.marqueeDrag || state.trackDrag) {
+    event.preventDefault();
+  }
   pendingPointerEvent = event;
   if (!pointerMoveFrame) {
     pointerMoveFrame = requestAnimationFrame(flushPointerMove);
@@ -4547,6 +4820,12 @@ document.addEventListener("keydown", (event) => {
   } else if (command && key === "y") {
     event.preventDefault();
     redoEdit();
+  } else if (command && key === "a") {
+    event.preventDefault();
+    selectAllClips();
+  } else if (command && key === "k") {
+    event.preventDefault();
+    splitAtPlayhead();
   } else if (command && key === "c") {
     event.preventDefault();
     copySelectedClip();
@@ -4556,15 +4835,48 @@ document.addEventListener("keydown", (event) => {
   } else if (command && event.shiftKey && key === "o") {
     event.preventDefault();
     openProject();
-  } else if (!command && event.shiftKey && key === "z") {
+  } else if (!command && (key === "\\" || (event.shiftKey && key === "z"))) {
     event.preventDefault();
     fitTimelineToArea();
+  } else if (!command && (key === "=" || key === "+")) {
+    event.preventDefault();
+    setTimelineZoom(state.pixelsPerSecond * 1.25);
+  } else if (!command && key === "-") {
+    event.preventDefault();
+    setTimelineZoom(state.pixelsPerSecond / 1.25);
   } else if (!command && event.code === "Space") {
     event.preventDefault();
-    state.selectedClipId = null;
-    renderTimeline();
-    renderComposition();
+    if (!state.timelinePlaying) {
+      clearSelectedClips();
+      renderTimeline();
+      renderComposition();
+    }
     togglePlayback();
+  } else if (!command && key === "k") {
+    event.preventDefault();
+    if (state.timelinePlaying) toggleTimelinePlayback();
+    else {
+      elements.video.pause();
+      elements.audio.pause();
+      pauseOverlayVideos();
+    }
+  } else if (!command && key === "l") {
+    event.preventDefault();
+    if (!state.timelinePlaying) togglePlayback();
+  } else if (!command && key === "j") {
+    event.preventDefault();
+    stepPlayheadFrames(-Math.round(currentFps()));
+  } else if (!command && event.key === "Home") {
+    event.preventDefault();
+    seekTimelineTo(0);
+  } else if (!command && event.key === "End") {
+    event.preventDefault();
+    seekTimelineTo(projectDuration());
+  } else if (!command && event.key === "Escape") {
+    event.preventDefault();
+    clearSelectedClips();
+    renderTimeline();
+    updateTimelineControls();
   } else if (!command && event.key === "ArrowRight") {
     event.preventDefault();
     stepPlayheadFrames(event.shiftKey ? 10 : 1);
@@ -4575,10 +4887,13 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     state.timelineSnapEnabled = !state.timelineSnapEnabled;
     showStatus(`Timeline magnet: ${state.timelineSnapEnabled ? "on" : "off"}`);
-  } else if (key === "s") {
+  } else if (!command && (key === "s" || key === "c")) {
     event.preventDefault();
     splitAtPlayhead();
-  } else if (event.key === "Delete") {
+  } else if (!command && key === "v") {
+    event.preventDefault();
+    showStatus("Selection tool (V)");
+  } else if (event.key === "Delete" || event.key === "Backspace") {
     event.preventDefault();
     deleteSelectedClip();
   }
