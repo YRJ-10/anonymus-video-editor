@@ -31,7 +31,7 @@ const {
   parseProject,
   serializeProject,
 } = require("./project-file");
-const { exportProject } = require("../src/export-project");
+const { detectGpuEncoder, exportProject } = require("../src/export-project");
 const { bundledMediaTool } = require("../src/process");
 const { listSystemFonts } = require("../src/fonts");
 const { parseSubtitles } = require("./subtitle-parser");
@@ -759,6 +759,7 @@ async function exportVideo(_event, projectInput, options = {}) {
     exported = await exportProject(project, destination, {
       force: true,
       quality: options.quality,
+      renderMode: options.renderMode === "gpu" ? "gpu" : "cpu",
       beautyOverrides,
       signal: activeExportController.signal,
       onProgress: (progress) => {
@@ -783,6 +784,8 @@ async function exportVideo(_event, projectInput, options = {}) {
     output: exported.output,
     duration: exported.duration,
     quality: exported.quality,
+    renderMode: exported.renderMode,
+    encoderLabel: exported.encoderLabel,
     verification: exported.verification.summary,
   };
 }
@@ -915,6 +918,7 @@ app.whenReady().then(() => {
       ),
     };
   });
+  ipcMain.handle("export:detect-gpu", () => detectGpuEncoder());
   ipcMain.handle("export:pick-output", pickExportOutput);
   ipcMain.handle("export:video", exportVideo);
   ipcMain.handle("export:cancel", cancelExport);

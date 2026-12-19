@@ -120,7 +120,11 @@ async function verifyFile(filePath, expectations = {}) {
   try {
     issues.push(...validateRawFileAnonymity(resolvedPath));
     mp4 = inspectMp4(resolvedPath);
-    issues.push(...validateMp4Structure(mp4));
+    issues.push(
+      ...validateMp4Structure(mp4, {
+        allowNoCtts: Boolean(expectations.allowNoCtts),
+      }),
+    );
     issues.push(...validateMp4Bitstreams(mp4));
 
     for (const timestamp of mp4.timestamps) {

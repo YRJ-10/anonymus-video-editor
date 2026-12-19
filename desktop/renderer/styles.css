@@ -2434,3 +2434,13 @@ kbd {
 .mask-point-handle:hover {
   transform: scale(1.25);
 }
+
+.export-cpu-note.gpu-mode {
+  color: #f3b558;
+}
+
+.verification-pill.gpu-warn {
+  border-color: rgba(243, 181, 88, 0.45);
+  background: rgba(243, 181, 88, 0.14);
+  color: #ffd799;
+}

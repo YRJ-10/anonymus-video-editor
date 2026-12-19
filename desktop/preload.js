@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld(
     newProject: () => ipcRenderer.invoke("project:new"),
     saveProject: (project) => ipcRenderer.invoke("project:save", project),
     openProject: () => ipcRenderer.invoke("project:open"),
+    detectGpu: () => ipcRenderer.invoke("export:detect-gpu"),
     pickExportOutput: (project) => ipcRenderer.invoke("export:pick-output", project),
     exportVideo: (project, options) => ipcRenderer.invoke("export:video", project, options),
     cancelExport: () => ipcRenderer.invoke("export:cancel"),

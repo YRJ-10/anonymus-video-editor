@@ -19,6 +19,10 @@ const elements = {
   exportTitle: document.querySelector("#export-title"),
   exportProgress: document.querySelector("#export-progress"),
   exportStage: document.querySelector("#export-stage"),
+  exportEngineNote: document.querySelector("#export-engine-note"),
+  exportModeRow: document.querySelector("#export-mode-row"),
+  exportMode: document.querySelector("#export-mode"),
+  exportModeGpuOption: document.querySelector("#export-mode-gpu-option"),
   exportQualityRow: document.querySelector("#export-quality-row"),
   exportQuality: document.querySelector("#export-quality"),
   exportVerification: document.querySelector("#export-verification"),
@@ -284,6 +288,7 @@ const state = {
   exportCanceled: false,
   exportStartTime: 0,
   lastExportPath: null,
+  gpuEncoder: undefined,
   canvas: null,
   fps: null,
   mediaTransformDrag: null,
@@ -821,16 +826,52 @@ async function newProject() {
   showStatus("New project ready");
 }
 
+function updateExportEngineNote() {
+  const mode = elements.exportMode.value;
+  if (mode === "gpu" && state.gpuEncoder) {
+    elements.exportEngineNote.textContent = `${state.gpuEncoder.label} Fast Export — metadata cleared, NOT full hardware-anonymous`;
+    elements.exportEngineNote.classList.add("gpu-mode");
+  } else {
+    elements.exportEngineNote.textContent =
+      "CPU render (libx264) — hardware-free full anonymity";
+    elements.exportEngineNote.classList.remove("gpu-mode");
+  }
+}
+
+async function ensureGpuDetection() {
+  if (state.gpuEncoder !== undefined) return;
+  try {
+    state.gpuEncoder = await window.anonEditor.detectGpu();
+  } catch {
+    state.gpuEncoder = null;
+  }
+  if (state.gpuEncoder) {
+    elements.exportModeGpuOption.disabled = false;
+    elements.exportModeGpuOption.textContent = `${state.gpuEncoder.label} — Fast Export (Non-Full Anonymous)`;
+  } else {
+    elements.exportModeGpuOption.disabled = true;
+    elements.exportModeGpuOption.textContent =
+      "GPU — Fast Export (no supported GPU detected)";
+    if (elements.exportMode.value === "gpu") elements.exportMode.value = "cpu";
+  }
+  updateExportEngineNote();
+}
+
 function prepareExportDialog() {
   if (state.exportInProgress || state.clips.length === 0) return;
   const canvas = currentCanvas();
   const fps = currentFps();
   state.lastExportPath = null;
+  // Always default to CPU Full Anonymous so user never exports GPU by mistake
+  elements.exportMode.value = "cpu";
+  updateExportEngineNote();
+  ensureGpuDetection();
   elements.exportTitle.textContent = `Export ${canvas.resolution}p ${fps}fps MP4`;
   elements.exportProgress.value = 0;
   elements.exportProgress.hidden = false;
   elements.exportStage.textContent =
-    "Choose compression. Output stays MP4 and must pass privacy verification.";
+    "Choose render engine & quality. Output stays MP4 with zero metadata.";
+  elements.exportModeRow.hidden = false;
   elements.exportQualityRow.hidden = false;
   elements.exportVerification.textContent = "";
   elements.exportVerification.classList.remove("error", "verified");
@@ -924,17 +965,24 @@ async function runFaceBeautyExportPass(payload, fps) {
     });
 
     const totalFrames = Math.max(1, info.totalFrames);
-    const detectInterval = fps === 60 ? 2 : 1;
+    // 15 Hz GPU face tracking (every 4 frames at 60fps, every 2 frames at 30fps)
+    // while rendering every single frame at full 60fps/30fps lossless resolution!
+    const detectInterval = fps === 60 ? 4 : 2;
     let lastFaces = null;
     let frameIndex = 0;
+    const beautyStartMs = performance.now();
+    let pendingRead = window.anonEditor.beautyReadFrame();
 
     while (true) {
       if (state.exportCanceled) {
         await window.anonEditor.beautyCleanupSession();
         return { canceled: true };
       }
-      const frameBytes = await window.anonEditor.beautyReadFrame();
+      const frameBytes = await pendingRead;
       if (!frameBytes) break;
+
+      // Overlap decoding next frame while GPU processes & pushes current frame
+      pendingRead = window.anonEditor.beautyReadFrame();
 
       const reuse = lastFaces && frameIndex % detectInterval !== 0;
       const result = await window.FaceBeauty.processRgbaFrame(
@@ -953,11 +1001,18 @@ async function runFaceBeautyExportPass(payload, fps) {
       }
 
       frameIndex += 1;
-      const pct = Math.min(100, Math.round((frameIndex / totalFrames) * 100));
-      elements.exportProgress.value =
-        ((idx + Math.min(1, frameIndex / totalFrames)) / beautyClips.length) *
-        0.45;
-      elements.exportStage.textContent = `Applying Face Beauty (${idx + 1}/${beautyClips.length}) — ${pct}%`;
+      if (frameIndex % 4 === 0 || frameIndex >= totalFrames) {
+        const pct = Math.min(100, Math.round((frameIndex / totalFrames) * 100));
+        const elapsed = (performance.now() - beautyStartMs) / 1000;
+        const eta =
+          elapsed > 0.5 && frameIndex > 4
+            ? ` · ETA ${formatEta((elapsed / frameIndex) * Math.max(0, totalFrames - frameIndex))}`
+            : "";
+        elements.exportProgress.value =
+          ((idx + Math.min(1, frameIndex / totalFrames)) / beautyClips.length) *
+          0.45;
+        elements.exportStage.textContent = `Applying Face Beauty GPU (${idx + 1}/${beautyClips.length}) — ${pct}%${eta}`;
+      }
     }
     overrides[clip.id] = await window.anonEditor.beautyEndVideo();
   }
@@ -979,7 +1034,9 @@ async function exportTimeline() {
   elements.exportStage.textContent = "Choose the output file…";
   elements.exportVerification.textContent = "";
   elements.exportVerification.classList.remove("error", "verified");
+  elements.exportModeRow.hidden = true;
   elements.exportQualityRow.hidden = true;
+  updateExportEngineNote();
   elements.exportActions.hidden = true;
   elements.exportRunningActions.hidden = false;
   elements.abortExport.disabled = false;
@@ -1013,8 +1070,10 @@ async function exportTimeline() {
       state.exportStartTime = 0;
     }
 
+    const renderMode = elements.exportMode.value === "gpu" ? "gpu" : "cpu";
     const result = await window.anonEditor.exportVideo(payload, {
       quality: elements.exportQuality.value,
+      renderMode,
       outputPath,
       beautyOverrides,
     });
@@ -1025,13 +1084,19 @@ async function exportTimeline() {
     }
     state.lastExportPath = result.output;
     elements.exportProgress.value = 1;
-    elements.exportTitle.textContent = "Anonymous export complete";
+    const isGpu = result.renderMode === "gpu";
+    elements.exportTitle.textContent = isGpu
+      ? "Fast GPU export complete"
+      : "Anonymous export complete";
     elements.exportStage.textContent = result.output;
     elements.exportVerification.classList.add("verified");
+    const modePill = isGpu
+      ? `<span class="verification-pill gpu-warn">${result.encoderLabel || "GPU"} · Fast mode (not hardware-anonymous)</span>`
+      : `<span class="verification-pill privacy-pass">Full Anonymous (CPU verified)</span>`;
     elements.exportVerification.innerHTML = `
       <span class="verification-pill">Source metadata <strong>0</strong></span>
       <span class="verification-pill">Chapters <strong>0</strong></span>
-      <span class="verification-pill privacy-pass">Privacy verification passed</span>
+      ${modePill}
       <span class="verification-preset">${canvas.resolution}p ${fps}fps · Preset: ${result.quality || elements.exportQuality.value}</span>
     `;
     elements.exportRunningActions.hidden = true;
@@ -5323,6 +5388,7 @@ elements.fxDialog.addEventListener("cancel", (event) => {
   cancelFxDialog();
 });
 elements.exportVideo.addEventListener("click", prepareExportDialog);
+elements.exportMode.addEventListener("change", updateExportEngineNote);
 elements.startExport.addEventListener("click", exportTimeline);
 elements.abortExport.addEventListener("click", async () => {
   state.exportCanceled = true;

@@ -160,26 +160,36 @@
       const visionModule = await import(resolveVendorUrl("vision_bundle.mjs"));
       const { FaceLandmarker } = visionModule;
       const assets = await window.anonEditor.beautyLoadAssets();
-      const wasmBlobUrl = URL.createObjectURL(
-        new Blob([assets.wasmBinary], { type: "application/wasm" }),
-      );
-      const fileset = {
-        wasmLoaderPath: resolveVendorUrl("wasm/vision_wasm_internal.js"),
-        wasmBinaryPath: wasmBlobUrl,
+      const createWithDelegate = async (delegate) => {
+        const wasmBlobUrl = URL.createObjectURL(
+          new Blob([assets.wasmBinary], { type: "application/wasm" }),
+        );
+        try {
+          const fileset = {
+            wasmLoaderPath: resolveVendorUrl("wasm/vision_wasm_internal.js"),
+            wasmBinaryPath: wasmBlobUrl,
+          };
+          return await FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: {
+              modelAssetBuffer: new Uint8Array(assets.modelBuffer),
+              delegate,
+            },
+            runningMode: "IMAGE",
+            numFaces: 2,
+            minFaceDetectionConfidence: 0.4,
+            minFacePresenceConfidence: 0.4,
+            minTrackingConfidence: 0.4,
+          });
+        } finally {
+          URL.revokeObjectURL(wasmBlobUrl);
+        }
       };
-      const landmarker = await FaceLandmarker.createFromOptions(fileset, {
-        baseOptions: {
-          modelAssetBuffer: new Uint8Array(assets.modelBuffer),
-          delegate: "CPU",
-        },
-        runningMode: "IMAGE",
-        numFaces: 2,
-        minFaceDetectionConfidence: 0.4,
-        minFacePresenceConfidence: 0.4,
-        minTrackingConfidence: 0.4,
-      });
-      URL.revokeObjectURL(wasmBlobUrl);
-      return landmarker;
+
+      try {
+        return await createWithDelegate("GPU");
+      } catch {
+        return await createWithDelegate("CPU");
+      }
     })().catch((error) => {
       landmarkerPromise = null;
       throw error;
@@ -292,7 +302,7 @@
   }
 
   function buildSkinMaskCanvas(faces) {
-    const size = 512;
+    const size = 320;
     if (!maskCanvas) {
       maskCanvas = document.createElement("canvas");
       maskCanvas.width = size;
@@ -473,9 +483,52 @@
     return { faces, rendered: true };
   }
 
-  let fullSrcCanvas = null;
-  let fullSrcCtx = null;
+  let detectImageData = null;
   let readbackBuf = null;
+  let lastUploadedMaskFaces = null;
+  let lastHandles = null;
+  let lastHandlesKey = "";
+
+  async function detectFacesFromRgba(rgbaBytes, width, height) {
+    const landmarker = await ensureLandmarker();
+    const maxDim = 320;
+    const scale = Math.min(1, maxDim / Math.max(width, height, 1));
+    const dw = Math.max(32, Math.round(width * scale));
+    const dh = Math.max(32, Math.round(height * scale));
+    if (!detectCanvas) {
+      detectCanvas = document.createElement("canvas");
+      detectCtx = detectCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    if (detectCanvas.width !== dw || detectCanvas.height !== dh) {
+      detectCanvas.width = dw;
+      detectCanvas.height = dh;
+      detectImageData = detectCtx.createImageData(dw, dh);
+    } else if (!detectImageData) {
+      detectImageData = detectCtx.createImageData(dw, dh);
+    }
+
+    // Fast stride-downsampled RGBA copy (~0.3ms instead of copying 8MB 1080p buffer)
+    const dst = detectImageData.data;
+    const xStep = width / dw;
+    const yStep = height / dh;
+    for (let y = 0; y < dh; y += 1) {
+      const sy = Math.min(height - 1, (y * yStep) | 0);
+      const srcRow = sy * width;
+      const dstRow = y * dw;
+      for (let x = 0; x < dw; x += 1) {
+        const sx = Math.min(width - 1, (x * xStep) | 0);
+        const si = (srcRow + sx) * 4;
+        const di = (dstRow + x) * 4;
+        dst[di] = rgbaBytes[si];
+        dst[di + 1] = rgbaBytes[si + 1];
+        dst[di + 2] = rgbaBytes[si + 2];
+        dst[di + 3] = 255;
+      }
+    }
+    detectCtx.putImageData(detectImageData, 0, 0);
+    const result = landmarker.detect(detectCanvas);
+    return result?.faceLandmarks || [];
+  }
 
   async function processRgbaFrame(
     rgbaBytes,
@@ -485,29 +538,13 @@
     beauty,
     cachedFaces = null,
   ) {
-    let faces = cachedFaces;
-    if (!faces) {
-      const landmarker = await ensureLandmarker();
-      if (!fullSrcCanvas) {
-        fullSrcCanvas = document.createElement("canvas");
-        fullSrcCtx = fullSrcCanvas.getContext("2d", { willReadFrequently: true });
-      }
-      if (fullSrcCanvas.width !== width || fullSrcCanvas.height !== height) {
-        fullSrcCanvas.width = width;
-        fullSrcCanvas.height = height;
-      }
-      const clamped = new Uint8ClampedArray(
-        rgbaBytes.buffer,
-        rgbaBytes.byteOffset,
-        width * height * 4,
-      );
-      fullSrcCtx.putImageData(new ImageData(clamped, width, height), 0, 0);
-      faces = await detectFaces(fullSrcCanvas, width, height);
-    }
+    const faces =
+      cachedFaces || (await detectFacesFromRgba(rgbaBytes, width, height));
 
     if (targetCanvas.width !== width || targetCanvas.height !== height) {
       targetCanvas.width = width;
       targetCanvas.height = height;
+      lastUploadedMaskFaces = null;
     }
     const state = ensureGl(targetCanvas);
     if (!state) {
@@ -516,8 +553,15 @@
 
     const { gl } = state;
     const aspect = width / Math.max(1, height);
-    const handles = computeSlimHandles(faces, beauty.slim || 0, aspect);
-    const mask = buildSkinMaskCanvas(faces);
+    const handlesKey = `${beauty.slim || 0}|${aspect.toFixed(4)}`;
+    let handles;
+    if (faces === lastUploadedMaskFaces && lastHandles && lastHandlesKey === handlesKey) {
+      handles = lastHandles;
+    } else {
+      handles = computeSlimHandles(faces, beauty.slim || 0, aspect);
+      lastHandles = handles;
+      lastHandlesKey = handlesKey;
+    }
 
     gl.viewport(0, 0, width, height);
     gl.useProgram(state.program);
@@ -543,7 +587,11 @@
 
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, state.maskTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mask);
+    if (faces !== lastUploadedMaskFaces) {
+      const mask = buildSkinMaskCanvas(faces);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mask);
+      lastUploadedMaskFaces = faces;
+    }
     gl.uniform1i(state.uMask, 1);
 
     gl.uniform2f(state.uTexel, 1 / width, 1 / height);

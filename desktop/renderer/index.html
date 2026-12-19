@@ -438,7 +438,14 @@
         </div>
         <progress id="export-progress" max="1" value="0"></progress>
         <p id="export-stage">Preparing timeline…</p>
-        <p class="export-cpu-note">CPU render (libx264) — hardware-free privacy</p>
+        <p id="export-engine-note" class="export-cpu-note">CPU render (libx264) — hardware-free full anonymity</p>
+        <label id="export-mode-row" class="export-quality-row">
+          Render Engine
+          <select id="export-mode">
+            <option value="cpu" selected>CPU — Full Anonymous (no hardware trace)</option>
+            <option id="export-mode-gpu-option" value="gpu" disabled>GPU — Fast Export (detecting…)</option>
+          </select>
+        </label>
         <label id="export-quality-row" class="export-quality-row">
           Compression
           <select id="export-quality">

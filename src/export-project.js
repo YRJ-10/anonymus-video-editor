@@ -3,7 +3,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const { bundledMediaTool } = require("./process");
 const { probeFile } = require("./probe");
 const { verifyFile } = require("./verify");
@@ -52,6 +52,151 @@ const EXPORT_QUALITY_PRESETS = Object.freeze({
     audioBitrate: "128k",
   }),
 });
+
+let cachedGpuEncoder;
+
+function detectGpuEncoder() {
+  if (cachedGpuEncoder !== undefined) return cachedGpuEncoder;
+  const ffmpeg = bundledMediaTool("ffmpeg");
+  const candidates = [
+    {
+      encoder: "h264_nvenc",
+      vendor: "NVIDIA",
+      label: "GPU (NVIDIA NVENC)",
+      probeArgs: ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "19"],
+    },
+    {
+      encoder: "h264_amf",
+      vendor: "AMD",
+      label: "GPU (AMD AMF)",
+      probeArgs: ["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "19", "-qp_p", "19"],
+    },
+    {
+      encoder: "h264_qsv",
+      vendor: "Intel",
+      label: "GPU (Intel QSV)",
+      probeArgs: ["-c:v", "h264_qsv", "-global_quality", "19"],
+    },
+  ];
+  for (const candidate of candidates) {
+    try {
+      execFileSync(
+        ffmpeg,
+        [
+          "-hide_banner",
+          "-v",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=black:s=256x144:r=30:d=0.1",
+          "-pix_fmt",
+          "yuv420p",
+          ...candidate.probeArgs,
+          "-f",
+          "null",
+          "-",
+        ],
+        { windowsHide: true, stdio: "pipe", timeout: 8000 },
+      );
+      cachedGpuEncoder = {
+        encoder: candidate.encoder,
+        vendor: candidate.vendor,
+        label: candidate.label,
+      };
+      return cachedGpuEncoder;
+    } catch {
+      // Try next GPU encoder.
+    }
+  }
+  cachedGpuEncoder = null;
+  return null;
+}
+
+function buildVideoEncoderArgs(quality, level, gpu) {
+  if (!gpu) {
+    return [
+      "-c:v",
+      "libx264",
+      "-preset",
+      "medium",
+      "-crf",
+      quality.crf,
+      "-pix_fmt",
+      "yuv420p",
+      "-profile:v",
+      "high",
+      "-level:v",
+      level,
+      "-flags:v",
+      "+bitexact",
+      "-bsf:v",
+      "filter_units=remove_types=6",
+    ];
+  }
+  if (gpu.encoder === "h264_nvenc") {
+    return [
+      "-c:v",
+      "h264_nvenc",
+      "-preset",
+      "p5",
+      "-rc",
+      "vbr",
+      "-cq",
+      quality.crf,
+      "-b:v",
+      "0",
+      "-pix_fmt",
+      "yuv420p",
+      "-profile:v",
+      "high",
+      "-level:v",
+      level,
+      "-bsf:v",
+      "filter_units=remove_types=6",
+    ];
+  }
+  if (gpu.encoder === "h264_amf") {
+    return [
+      "-c:v",
+      "h264_amf",
+      "-quality",
+      "quality",
+      "-rc",
+      "cqp",
+      "-qp_i",
+      quality.crf,
+      "-qp_p",
+      quality.crf,
+      "-qp_b",
+      quality.crf,
+      "-pix_fmt",
+      "yuv420p",
+      "-profile:v",
+      "high",
+      "-level:v",
+      level,
+      "-bsf:v",
+      "filter_units=remove_types=6",
+    ];
+  }
+  return [
+    "-c:v",
+    "h264_qsv",
+    "-preset",
+    "medium",
+    "-global_quality",
+    quality.crf,
+    "-pix_fmt",
+    "yuv420p",
+    "-profile:v",
+    "high",
+    "-level:v",
+    level,
+    "-bsf:v",
+    "filter_units=remove_types=6",
+  ];
+}
 
 function exportQualityPreset(value) {
   return EXPORT_QUALITY_PRESETS[value] || EXPORT_QUALITY_PRESETS.balanced;
@@ -1152,7 +1297,20 @@ async function exportProject(project, outputPath, options = {}) {
   const temporaryPaths = makeTemporaryPaths(output);
   const plan = await buildExportPlan(project, temporaryPaths, options.beautyOverrides || null);
   const quality = exportQualityPreset(options.quality);
-  
+  const useGpu = options.renderMode === "gpu";
+  const gpuEncoder = useGpu ? detectGpuEncoder() : null;
+  if (useGpu && !gpuEncoder) {
+    throw new Error("No supported hardware GPU encoder (NVIDIA, AMD, or Intel) was detected on this PC.");
+  }
+  const h264Level =
+    plan.canvas.resolution === 1440
+      ? plan.fps === 60
+        ? "5.1"
+        : "5.0"
+      : plan.fps === 60
+        ? "4.2"
+        : "4.1";
+
   const filterScriptPath = path.join(temporaryPaths.supportDirectory, "filter_complex.txt");
   fs.writeFileSync(filterScriptPath, plan.filterGraph, "utf8");
 
@@ -1176,28 +1334,7 @@ async function exportProject(project, outputPath, options = {}) {
     "-1",
     "-sn",
     "-dn",
-    "-c:v",
-    "libx264",
-    "-preset",
-    "medium",
-    "-crf",
-    quality.crf,
-    "-pix_fmt",
-    "yuv420p",
-    "-profile:v",
-    "high",
-    "-level:v",
-    plan.canvas.resolution === 1440
-      ? plan.fps === 60
-        ? "5.1"
-        : "5.0"
-      : plan.fps === 60
-        ? "4.2"
-        : "4.1",
-    "-flags:v",
-    "+bitexact",
-    "-bsf:v",
-    "filter_units=remove_types=6",
+    ...buildVideoEncoderArgs(quality, h264Level, gpuEncoder),
     "-color_range",
     "tv",
     "-colorspace",
@@ -1257,6 +1394,7 @@ async function exportProject(project, outputPath, options = {}) {
       width: plan.canvas.width,
       height: plan.canvas.height,
       fps: plan.fps,
+      allowNoCtts: Boolean(gpuEncoder),
     });
     if (options.signal?.aborted) throw createExportCanceledError();
     if (!verification.ok) {
@@ -1268,6 +1406,8 @@ async function exportProject(project, outputPath, options = {}) {
       output,
       duration: plan.duration,
       quality: quality.id,
+      renderMode: gpuEncoder ? "gpu" : "cpu",
+      encoderLabel: gpuEncoder ? gpuEncoder.label : "CPU (libx264)",
       verification: { ...verification, file: output },
     };
   } finally {
@@ -1284,6 +1424,7 @@ async function exportProject(project, outputPath, options = {}) {
 
 module.exports = {
   buildExportPlan,
+  detectGpuEncoder,
   escapeFilterPath,
   exportProject,
   exportQualityPreset,

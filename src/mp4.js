@@ -347,7 +347,7 @@ function readMp4TrackSamples(mp4) {
   });
 }
 
-function validateMp4Structure(mp4) {
+function validateMp4Structure(mp4, options = {}) {
   const issues = [];
   const { boxes, buffer } = mp4;
   const childrenMap = mp4.childrenMap || buildChildrenMap(boxes);
@@ -434,7 +434,14 @@ function validateMp4Structure(mp4) {
       sampleEntry?.type === "mp4a"
         ? ["stsd", "stts", "stsc", "stsz", offsetType, "sgpd", "sbgp"]
         : ["stsd", "stts", "stss", "ctts", "stsc", "stsz", offsetType];
-    if (actualOrder.join(",") !== expectedOrder.join(",")) {
+    const altNoCtts =
+      options.allowNoCtts && sampleEntry?.type !== "mp4a"
+        ? ["stsd", "stts", "stss", "stsc", "stsz", offsetType]
+        : null;
+    if (
+      actualOrder.join(",") !== expectedOrder.join(",") &&
+      (!altNoCtts || actualOrder.join(",") !== altNoCtts.join(","))
+    ) {
       issues.push(`${stbl?.path || track.path} has a non-normalized box order`);
     }
   }
