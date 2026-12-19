@@ -473,6 +473,99 @@
     return { faces, rendered: true };
   }
 
+  let fullSrcCanvas = null;
+  let fullSrcCtx = null;
+  let readbackBuf = null;
+
+  async function processRgbaFrame(
+    rgbaBytes,
+    width,
+    height,
+    targetCanvas,
+    beauty,
+    cachedFaces = null,
+  ) {
+    let faces = cachedFaces;
+    if (!faces) {
+      const landmarker = await ensureLandmarker();
+      if (!fullSrcCanvas) {
+        fullSrcCanvas = document.createElement("canvas");
+        fullSrcCtx = fullSrcCanvas.getContext("2d", { willReadFrequently: true });
+      }
+      if (fullSrcCanvas.width !== width || fullSrcCanvas.height !== height) {
+        fullSrcCanvas.width = width;
+        fullSrcCanvas.height = height;
+      }
+      const clamped = new Uint8ClampedArray(
+        rgbaBytes.buffer,
+        rgbaBytes.byteOffset,
+        width * height * 4,
+      );
+      fullSrcCtx.putImageData(new ImageData(clamped, width, height), 0, 0);
+      faces = await detectFaces(fullSrcCanvas, width, height);
+    }
+
+    if (targetCanvas.width !== width || targetCanvas.height !== height) {
+      targetCanvas.width = width;
+      targetCanvas.height = height;
+    }
+    const state = ensureGl(targetCanvas);
+    if (!state) {
+      return { faces, outBytes: rgbaBytes };
+    }
+
+    const { gl } = state;
+    const aspect = width / Math.max(1, height);
+    const handles = computeSlimHandles(faces, beauty.slim || 0, aspect);
+    const mask = buildSkinMaskCanvas(faces);
+
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(state.program);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, state.buffer);
+    gl.enableVertexAttribArray(state.aPos);
+    gl.vertexAttribPointer(state.aPos, 2, gl.FLOAT, false, 0, 0);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, state.imageTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      width,
+      height,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      rgbaBytes,
+    );
+    gl.uniform1i(state.uImage, 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, state.maskTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mask);
+    gl.uniform1i(state.uMask, 1);
+
+    gl.uniform2f(state.uTexel, 1 / width, 1 / height);
+    gl.uniform1f(state.uAspect, aspect);
+    gl.uniform1f(state.uFaceWidth, handles.faceWidth);
+    gl.uniform1i(state.uHandleCount, handles.count);
+    gl.uniform2fv(state.uHandlePos, handles.pos);
+    gl.uniform2fv(state.uHandleDelta, handles.delta);
+    gl.uniform1fv(state.uHandleRadius, handles.radius);
+    gl.uniform1f(state.uBrighten, (beauty.brighten || 0) / 100);
+    gl.uniform1f(state.uSmooth, (beauty.smooth || 0) / 100);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+    const needed = width * height * 4;
+    if (!readbackBuf || readbackBuf.length !== needed) {
+      readbackBuf = new Uint8Array(needed);
+    }
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, readbackBuf);
+    return { faces, outBytes: readbackBuf };
+  }
+
   function isActive(beauty) {
     return Boolean(
       beauty?.enabled &&
@@ -487,6 +580,7 @@
     detectFaces,
     renderBeautyWebGL,
     processFrame,
+    processRgbaFrame,
     isActive,
   });
 })(globalThis);

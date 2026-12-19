@@ -459,7 +459,19 @@ function beautyBeginSession() {
     `anon-beauty-${process.pid}-${crypto.randomBytes(6).toString("hex")}`,
   );
   fs.mkdirSync(dir, { recursive: true });
-  activeBeautySession = { dir, child: null, canceled: false, exitPromise: null };
+  activeBeautySession = {
+    dir,
+    child: null,
+    decChild: null,
+    canceled: false,
+    exitPromise: null,
+    frameBytes: 0,
+    decChunks: [],
+    decBuffered: 0,
+    decEnded: false,
+    decError: null,
+    decWaiter: null,
+  };
   return { ok: true };
 }
 
@@ -473,71 +485,201 @@ function beautySaveImage(_event, clipId, pngBytes) {
   return outPath;
 }
 
-function beautyStartVideo(_event, clipId, fps) {
+function beautyStartVideo(_event, params) {
   if (!activeBeautySession || activeBeautySession.canceled) {
     throw new Error("Beauty session is not active");
   }
+  const { clipId, assetPath, sourceIn, srcLen, fps, maxWidth, maxHeight, srcWidth, srcHeight } =
+    params || {};
   const safeId = String(clipId || "clip").replace(/[^a-zA-Z0-9_-]/g, "_");
-  const outPath = path.join(activeBeautySession.dir, `beauty-${safeId}.mp4`);
+  const outPath = path.join(activeBeautySession.dir, `beauty-${safeId}.mkv`);
   const safeFps = Number(fps) === 60 ? 60 : 30;
-  const child = spawn(
-    bundledMediaTool("ffmpeg"),
+
+  // Compute exact even output dimensions preserving source aspect ratio up to canvas max
+  const rawW = Math.max(2, Number(srcWidth) || Number(maxWidth) || 1920);
+  const rawH = Math.max(2, Number(srcHeight) || Number(maxHeight) || 1080);
+  const capW = Math.max(2, Number(maxWidth) || 1920);
+  const capH = Math.max(2, Number(maxHeight) || 1080);
+  const scale = Math.min(1, capW / rawW, capH / rawH);
+  const outW = Math.max(2, Math.floor((rawW * scale) / 2) * 2);
+  const outH = Math.max(2, Math.floor((rawH * scale) / 2) * 2);
+  const frameBytes = outW * outH * 4;
+
+  const ffmpeg = bundledMediaTool("ffmpeg");
+  // 1. Exact sequential frame-accurate FFmpeg decoder (zero duplicate/skipped 60fps frames)
+  const decChild = spawn(
+    ffmpeg,
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-ss",
+      String(Math.max(0, Number(sourceIn) || 0)),
+      "-t",
+      String(Math.max(0.05, Number(srcLen) || 1)),
+      "-i",
+      String(assetPath),
+      "-vf",
+      `fps=${safeFps},scale=${outW}:${outH}:in_color_matrix=auto:flags=lanczos+accurate_rnd+full_chroma_int,format=rgba`,
+      "-f",
+      "rawvideo",
+      "-pix_fmt",
+      "rgba",
+      "-an",
+      "-",
+    ],
+    { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+
+  // 2. Bit-exact lossless RGB intermediate encoder (zero JPEG, zero double-compression)
+  const encChild = spawn(
+    ffmpeg,
     [
       "-hide_banner",
       "-loglevel",
       "error",
       "-y",
       "-f",
-      "image2pipe",
-      "-vcodec",
-      "mjpeg",
-      "-framerate",
+      "rawvideo",
+      "-pix_fmt",
+      "rgba",
+      "-s",
+      `${outW}x${outH}`,
+      "-r",
       String(safeFps),
       "-i",
       "-",
+      "-vf",
+      "vflip,format=rgb24",
       "-c:v",
-      "libx264",
+      "libx264rgb",
       "-preset",
       "ultrafast",
       "-crf",
-      "12",
-      "-pix_fmt",
-      "yuv420p",
+      "0",
       "-an",
       outPath,
     ],
     { windowsHide: true, stdio: ["pipe", "ignore", "pipe"] },
   );
-  let stderr = "";
-  child.stderr.on("data", (chunk) => {
-    if (stderr.length < 65536) stderr += chunk.toString("utf8");
+
+  const session = activeBeautySession;
+  session.decChild = decChild;
+  session.child = encChild;
+  session.frameBytes = frameBytes;
+  session.decChunks = [];
+  session.decBuffered = 0;
+  session.decEnded = false;
+  session.decError = null;
+  session.decWaiter = null;
+
+  let decStderr = "";
+  decChild.stderr.on("data", (chunk) => {
+    if (decStderr.length < 65536) decStderr += chunk.toString("utf8");
   });
-  const exitPromise = new Promise((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (activeBeautySession?.canceled) {
+  decChild.stdout.on("data", (chunk) => {
+    session.decChunks.push(chunk);
+    session.decBuffered += chunk.length;
+    if (session.decBuffered >= frameBytes * 2) {
+      decChild.stdout.pause();
+    }
+    if (session.decWaiter && session.decBuffered >= frameBytes) {
+      const wake = session.decWaiter;
+      session.decWaiter = null;
+      wake();
+    }
+  });
+  decChild.stdout.on("end", () => {
+    session.decEnded = true;
+    if (session.decWaiter) {
+      const wake = session.decWaiter;
+      session.decWaiter = null;
+      wake();
+    }
+  });
+  decChild.on("error", (err) => {
+    session.decError = err;
+    session.decEnded = true;
+    if (session.decWaiter) {
+      const wake = session.decWaiter;
+      session.decWaiter = null;
+      wake();
+    }
+  });
+  decChild.on("close", (code) => {
+    if (code && code !== 0 && !session.canceled) {
+      session.decError = new Error(`Face Beauty decoder failed: ${decStderr.trim() || code}`);
+    }
+    session.decEnded = true;
+    if (session.decWaiter) {
+      const wake = session.decWaiter;
+      session.decWaiter = null;
+      wake();
+    }
+  });
+
+  let encStderr = "";
+  encChild.stderr.on("data", (chunk) => {
+    if (encStderr.length < 65536) encStderr += chunk.toString("utf8");
+  });
+  session.exitPromise = new Promise((resolve, reject) => {
+    encChild.on("error", reject);
+    encChild.on("close", (code) => {
+      if (session.canceled) {
         const err = new Error("Export canceled by user");
         err.canceled = true;
         reject(err);
       } else if (code === 0) {
         resolve(outPath);
       } else {
-        reject(new Error(`Face Beauty encoder failed: ${stderr.trim() || code}`));
+        reject(new Error(`Face Beauty encoder failed: ${encStderr.trim() || code}`));
       }
     });
   });
-  activeBeautySession.child = child;
-  activeBeautySession.exitPromise = exitPromise;
-  return outPath;
+
+  return {
+    outPath,
+    width: outW,
+    height: outH,
+    totalFrames: Math.max(1, Math.round(Math.max(0.05, Number(srcLen) || 1) * safeFps)),
+  };
 }
 
-function beautyPushFrame(_event, jpegBytes) {
+async function beautyReadFrame() {
+  const session = activeBeautySession;
+  if (!session || session.canceled || !session.decChild) return null;
+  const need = session.frameBytes;
+  while (session.decBuffered < need && !session.decEnded && !session.canceled) {
+    if (session.decChild.stdout.isPaused()) session.decChild.stdout.resume();
+    await new Promise((resolve) => {
+      session.decWaiter = resolve;
+    });
+  }
+  if (session.canceled) return null;
+  if (session.decError) throw session.decError;
+  if (session.decBuffered < need) return null;
+
+  const combined =
+    session.decChunks.length === 1
+      ? session.decChunks[0]
+      : Buffer.concat(session.decChunks, session.decBuffered);
+  const frame = combined.subarray(0, need);
+  const rest = combined.subarray(need);
+  session.decChunks = rest.length > 0 ? [rest] : [];
+  session.decBuffered = rest.length;
+  if (session.decBuffered < need * 2 && session.decChild && !session.decEnded) {
+    session.decChild.stdout.resume();
+  }
+  return new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength);
+}
+
+function beautyPushFrame(_event, rgbaBytes) {
   if (!activeBeautySession || activeBeautySession.canceled || !activeBeautySession.child) {
     return false;
   }
   const stdin = activeBeautySession.child.stdin;
   if (!stdin || stdin.destroyed) return false;
-  const buf = Buffer.from(jpegBytes);
+  const buf = Buffer.from(rgbaBytes.buffer || rgbaBytes, rgbaBytes.byteOffset || 0, rgbaBytes.byteLength || rgbaBytes.length);
   if (stdin.write(buf)) return true;
   return new Promise((resolve) => {
     stdin.once("drain", () => resolve(true));
@@ -545,13 +687,23 @@ function beautyPushFrame(_event, jpegBytes) {
 }
 
 async function beautyEndVideo() {
-  if (!activeBeautySession || !activeBeautySession.child) return null;
-  const child = activeBeautySession.child;
-  const exitPromise = activeBeautySession.exitPromise;
-  activeBeautySession.child = null;
-  activeBeautySession.exitPromise = null;
+  const session = activeBeautySession;
+  if (!session || !session.child) return null;
+  const encChild = session.child;
+  const decChild = session.decChild;
+  const exitPromise = session.exitPromise;
+  session.child = null;
+  session.decChild = null;
+  session.exitPromise = null;
+  if (decChild) {
+    try {
+      decChild.kill();
+    } catch {
+      // Ignore if already exited.
+    }
+  }
   try {
-    child.stdin.end();
+    encChild.stdin.end();
   } catch {
     // Ignore if already closed.
   }
@@ -563,11 +715,18 @@ function beautyCleanupSession() {
   const sessionRef = activeBeautySession;
   activeBeautySession = null;
   sessionRef.canceled = true;
-  if (sessionRef.child) {
-    try {
-      sessionRef.child.kill();
-    } catch {
-      // Ignore if already exited.
+  if (sessionRef.decWaiter) {
+    const wake = sessionRef.decWaiter;
+    sessionRef.decWaiter = null;
+    wake();
+  }
+  for (const proc of [sessionRef.decChild, sessionRef.child]) {
+    if (proc) {
+      try {
+        proc.kill();
+      } catch {
+        // Ignore if already exited.
+      }
     }
   }
   try {
@@ -632,11 +791,18 @@ function cancelExport() {
   let canceled = false;
   if (activeBeautySession) {
     activeBeautySession.canceled = true;
-    if (activeBeautySession.child) {
-      try {
-        activeBeautySession.child.kill();
-      } catch {
-        // Ignore.
+    if (activeBeautySession.decWaiter) {
+      const wake = activeBeautySession.decWaiter;
+      activeBeautySession.decWaiter = null;
+      wake();
+    }
+    for (const proc of [activeBeautySession.decChild, activeBeautySession.child]) {
+      if (proc) {
+        try {
+          proc.kill();
+        } catch {
+          // Ignore.
+        }
       }
     }
     canceled = true;
@@ -755,6 +921,7 @@ app.whenReady().then(() => {
   ipcMain.handle("beauty:begin-session", beautyBeginSession);
   ipcMain.handle("beauty:save-image", beautySaveImage);
   ipcMain.handle("beauty:start-video", beautyStartVideo);
+  ipcMain.handle("beauty:read-frame", beautyReadFrame);
   ipcMain.handle("beauty:push-frame", beautyPushFrame);
   ipcMain.handle("beauty:end-video", beautyEndVideo);
   ipcMain.handle("beauty:cleanup-session", beautyCleanupSession);

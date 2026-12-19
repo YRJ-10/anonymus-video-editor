@@ -27,23 +27,29 @@ const { resolveFontFile } = require("./fonts");
 const BLUR_TRACKING_SAFETY_PADDING_PX = 8;
 
 const EXPORT_QUALITY_PRESETS = Object.freeze({
+  ultra: Object.freeze({
+    id: "ultra",
+    label: "Ultra (DSLR)",
+    crf: "16",
+    audioBitrate: "256k",
+  }),
   high: Object.freeze({
     id: "high",
     label: "High Quality",
-    crf: "20",
+    crf: "18",
     audioBitrate: "192k",
   }),
   balanced: Object.freeze({
     id: "balanced",
     label: "Balanced",
-    crf: "24",
-    audioBitrate: "128k",
+    crf: "21",
+    audioBitrate: "160k",
   }),
   small: Object.freeze({
     id: "small",
     label: "Small File",
-    crf: "28",
-    audioBitrate: "96k",
+    crf: "26",
+    audioBitrate: "128k",
   }),
 });
 
@@ -583,7 +589,7 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
   const inputArgs = [];
   const filters = [
     `color=c=black:s=${canvas.width}x${canvas.height}:r=${fps}:` +
-      `d=${filterNumber(duration)}[canvas0]`,
+      `d=${filterNumber(duration)},format=rgb24[canvas0]`,
   ];
   const audioLabels = [];
   const audioCache = new Map();
@@ -726,14 +732,15 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
         ? filterNumber((localYPoints[0]?.y ?? transform.y) / 100)
         : textPositionExpression(localYPoints, "y", frameTimeVar);
 
+      const scaleFlags = "in_color_matrix=auto:flags=lanczos+accurate_rnd+full_chroma_int";
       const baseScale =
         transform.fitMode === "fill"
           ? `scale=w=${canvas.width}:h=${canvas.height}:` +
-            "force_original_aspect_ratio=increase:flags=bicubic," +
+            `force_original_aspect_ratio=increase:${scaleFlags},` +
             `crop=w=${canvas.width}:h=${canvas.height}:x='round((iw-${canvas.width})/2)':` +
             `y='round((ih-${canvas.height})/2)'`
           : `scale=w=${canvas.width}:h=${canvas.height}:` +
-            "force_original_aspect_ratio=decrease:flags=bicubic";
+            `force_original_aspect_ratio=decrease:${scaleFlags}`;
 
       // Pad into (W+2)x(H+2) with >=1px transparent margin on all 4 sides so
       // perspective edge-clamping samples pure transparency (0x00000000).
@@ -812,21 +819,22 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
       }
       filters.push(`[${workingLabel}]${animPostFilters.join(",")}[${layer}]`);
       filters.push(
-        `[${currentVideo}][${layer}]overlay=x=0:y=0:` +
+        `[${currentVideo}][${layer}]overlay=x=0:y=0:format=rgb:` +
           `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
           `${filterNumber(clipEnd(clip))})'[${nextVideo}]`,
       );
     } else {
       const targetWidth = Math.max(2, Math.trunc((canvas.width * firstScale) / 2) * 2);
       const targetHeight = Math.max(2, Math.trunc((canvas.height * firstScale) / 2) * 2);
+      const scaleFlags = "in_color_matrix=auto:flags=lanczos+accurate_rnd+full_chroma_int";
       const scaleAndFrame =
         transform.fitMode === "fill"
           ? `scale=w=${targetWidth}:h=${targetHeight}:` +
-            "force_original_aspect_ratio=increase:force_divisible_by=2:flags=bicubic," +
+            `force_original_aspect_ratio=increase:force_divisible_by=2:${scaleFlags},` +
             `crop=w=${targetWidth}:h=${targetHeight}:x='(iw-${targetWidth})/2':` +
             `y='(ih-${targetHeight})/2'`
           : `scale=w=${targetWidth}:h=${targetHeight}:` +
-            "force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic";
+            `force_original_aspect_ratio=decrease:force_divisible_by=2:${scaleFlags}`;
       const xExpression = textPositionExpression(xPoints, "x");
       const yExpression = textPositionExpression(yPoints, "y");
       const needsLocalTime = hasSpeed || hasFade || Boolean(mask);
@@ -848,6 +856,7 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
       if (colorFilter) layerFilters.push(colorFilter);
       layerFilters.push("setsar=1");
       if (asset.type === "image" || hasFade || mask) layerFilters.push("format=rgba");
+      else layerFilters.push("format=rgb24");
 
       if (mask) {
         const preMask = `preMask${index}`;
@@ -900,7 +909,7 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
       filters.push(
         `[${currentVideo}][${layer}]overlay=` +
           `x='round(W*(${xExpression})-w/2+${xOffset})':` +
-          `y='round(H*(${yExpression})-h/2+${yOffset})':` +
+          `y='round(H*(${yExpression})-h/2+${yOffset})':format=rgb:` +
           `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
           `${filterNumber(clipEnd(clip))})'[${nextVideo}]`,
       );
@@ -975,7 +984,7 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
           `chroma_radius=${region.strength}:chroma_power=1:enable='${activeWindow}'[${blurredLabel}]`,
       );
       filters.push(
-        `[${baseLabel}][${blurredLabel}]overlay=x='${region.x}':y='${region.y}':` +
+        `[${baseLabel}][${blurredLabel}]overlay=x='${region.x}':y='${region.y}':format=rgb:` +
           `eof_action=pass:shortest=0:enable='${activeWindow}'[${nextVideo}]`,
       );
       currentVideo = nextVideo;
@@ -1022,8 +1031,9 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
   }
 
   filters.push(
-    `[${currentVideo}]trim=duration=${filterNumber(duration)},fps=${fps},format=yuv420p,` +
-      "setparams=range=limited:color_primaries=bt709:color_trc=bt709:" +
+    `[${currentVideo}]trim=duration=${filterNumber(duration)},fps=${fps},` +
+      "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int," +
+      "format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:" +
       "colorspace=bt709[vout]",
   );
 

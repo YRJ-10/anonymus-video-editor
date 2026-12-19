@@ -909,58 +909,57 @@ async function runFaceBeautyExportPass(payload, fps) {
       continue;
     }
 
-    const vid = document.createElement("video");
-    vid.muted = true;
-    vid.playsInline = true;
-    vid.preload = "auto";
-    vid.src = asset.url;
-    await new Promise((resolve, reject) => {
-      vid.addEventListener("loadeddata", resolve, { once: true });
-      vid.addEventListener(
-        "error",
-        () => reject(new Error(`Could not load ${asset.name} for Face Beauty`)),
-        { once: true },
-      );
+    const srcDur = Math.max(0.05, clip.sourceOut - clip.sourceIn);
+    const canvas = currentCanvas();
+    const info = await window.anonEditor.beautyStartVideo({
+      clipId: clip.id,
+      assetPath: asset.path,
+      sourceIn: clip.sourceIn,
+      srcLen: srcDur,
+      fps,
+      maxWidth: canvas.width,
+      maxHeight: canvas.height,
+      srcWidth: asset.width,
+      srcHeight: asset.height,
     });
 
-    const srcDur = Math.max(0.05, clip.sourceOut - clip.sourceIn);
-    const totalFrames = Math.max(1, Math.round(srcDur * fps));
-    await window.anonEditor.beautyStartVideo(clip.id, fps);
-
+    const totalFrames = Math.max(1, info.totalFrames);
+    const detectInterval = fps === 60 ? 2 : 1;
     let lastFaces = null;
-    for (let f = 0; f < totalFrames; f += 1) {
+    let frameIndex = 0;
+
+    while (true) {
       if (state.exportCanceled) {
         await window.anonEditor.beautyCleanupSession();
         return { canceled: true };
       }
-      const t = Math.min(
-        Math.max(0, vid.duration - 0.001),
-        clip.sourceIn + f / fps,
-      );
-      await waitForSeek(vid, t);
-      const result = await window.FaceBeauty.processFrame(
-        vid,
+      const frameBytes = await window.anonEditor.beautyReadFrame();
+      if (!frameBytes) break;
+
+      const reuse = lastFaces && frameIndex % detectInterval !== 0;
+      const result = await window.FaceBeauty.processRgbaFrame(
+        frameBytes,
+        info.width,
+        info.height,
         workCanvas,
         beauty,
-        null,
+        reuse ? lastFaces : null,
       );
       if (result.faces?.length > 0) lastFaces = result.faces;
-      else if (lastFaces) {
-        await window.FaceBeauty.processFrame(vid, workCanvas, beauty, lastFaces);
-      }
-      const jpg = await canvasToBytes(workCanvas, "image/jpeg", 0.96);
-      const ok = await window.anonEditor.beautyPushFrame(jpg);
+      const ok = await window.anonEditor.beautyPushFrame(result.outBytes);
       if (!ok || state.exportCanceled) {
         await window.anonEditor.beautyCleanupSession();
         return { canceled: true };
       }
-      const pct = Math.round(((f + 1) / totalFrames) * 100);
-      elements.exportProgress.value = ((idx + (f + 1) / totalFrames) / beautyClips.length) * 0.45;
+
+      frameIndex += 1;
+      const pct = Math.min(100, Math.round((frameIndex / totalFrames) * 100));
+      elements.exportProgress.value =
+        ((idx + Math.min(1, frameIndex / totalFrames)) / beautyClips.length) *
+        0.45;
       elements.exportStage.textContent = `Applying Face Beauty (${idx + 1}/${beautyClips.length}) — ${pct}%`;
     }
     overrides[clip.id] = await window.anonEditor.beautyEndVideo();
-    vid.removeAttribute("src");
-    vid.load();
   }
 
   return { overrides };
