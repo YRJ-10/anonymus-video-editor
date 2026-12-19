@@ -40,6 +40,8 @@ const elements = {
   transformFit: document.querySelector("#transform-fit"),
   transformFill: document.querySelector("#transform-fill"),
   transformCrop: document.querySelector("#transform-crop"),
+  transformMask: document.querySelector("#transform-mask"),
+  transformBeauty: document.querySelector("#transform-beauty"),
   transformColor: document.querySelector("#transform-color"),
   clipFx: document.querySelector("#clip-fx"),
   transformReset: document.querySelector("#transform-reset"),
@@ -55,26 +57,87 @@ const elements = {
   resetCrop: document.querySelector("#reset-crop"),
   colorDialog: document.querySelector("#color-dialog"),
   colorForm: document.querySelector("#color-form"),
+  colorExposure: document.querySelector("#color-exposure"),
+  colorExposureValue: document.querySelector("#color-exposure-value"),
   colorBrightness: document.querySelector("#color-brightness"),
   colorBrightnessValue: document.querySelector("#color-brightness-value"),
   colorContrast: document.querySelector("#color-contrast"),
   colorContrastValue: document.querySelector("#color-contrast-value"),
+  colorHighlights: document.querySelector("#color-highlights"),
+  colorHighlightsValue: document.querySelector("#color-highlights-value"),
+  colorShadows: document.querySelector("#color-shadows"),
+  colorShadowsValue: document.querySelector("#color-shadows-value"),
   colorSaturation: document.querySelector("#color-saturation"),
   colorSaturationValue: document.querySelector("#color-saturation-value"),
+  colorVibrance: document.querySelector("#color-vibrance"),
+  colorVibranceValue: document.querySelector("#color-vibrance-value"),
   colorWarmth: document.querySelector("#color-warmth"),
   colorWarmthValue: document.querySelector("#color-warmth-value"),
+  colorSharpen: document.querySelector("#color-sharpen"),
+  colorSharpenValue: document.querySelector("#color-sharpen-value"),
+  colorVignette: document.querySelector("#color-vignette"),
+  colorVignetteValue: document.querySelector("#color-vignette-value"),
   closeColorDialog: document.querySelector("#close-color-dialog"),
   cancelColor: document.querySelector("#cancel-color"),
   resetColor: document.querySelector("#reset-color"),
+  maskDialog: document.querySelector("#mask-dialog"),
+  maskForm: document.querySelector("#mask-form"),
+  maskEditor: document.querySelector("#mask-editor"),
+  maskEditorSvg: document.querySelector("#mask-editor-svg"),
+  maskEditorHandles: document.querySelector("#mask-editor-handles"),
+  maskModeButtons: document.querySelector("#mask-mode-buttons"),
+  maskHelpText: document.querySelector("#mask-help-text"),
+  maskPointActions: document.querySelector("#mask-point-actions"),
+  maskUndoPoint: document.querySelector("#mask-undo-point"),
+  maskClearPoints: document.querySelector("#mask-clear-points"),
+  maskEllipseControls: document.querySelector("#mask-ellipse-controls"),
+  maskEnabled: document.querySelector("#mask-enabled"),
+  maskInvert: document.querySelector("#mask-invert"),
+  maskFeather: document.querySelector("#mask-feather"),
+  maskFeatherValue: document.querySelector("#mask-feather-value"),
+  maskX: document.querySelector("#mask-x"),
+  maskXValue: document.querySelector("#mask-x-value"),
+  maskY: document.querySelector("#mask-y"),
+  maskYValue: document.querySelector("#mask-y-value"),
+  maskWidth: document.querySelector("#mask-width"),
+  maskWidthValue: document.querySelector("#mask-width-value"),
+  maskHeight: document.querySelector("#mask-height"),
+  maskHeightValue: document.querySelector("#mask-height-value"),
+  closeMaskDialog: document.querySelector("#close-mask-dialog"),
+  cancelMask: document.querySelector("#cancel-mask"),
+  resetMask: document.querySelector("#reset-mask"),
+  beautyDialog: document.querySelector("#beauty-dialog"),
+  beautyForm: document.querySelector("#beauty-form"),
+  beautyEnabled: document.querySelector("#beauty-enabled"),
+  beautySlim: document.querySelector("#beauty-slim"),
+  beautySlimValue: document.querySelector("#beauty-slim-value"),
+  beautyBrighten: document.querySelector("#beauty-brighten"),
+  beautyBrightenValue: document.querySelector("#beauty-brighten-value"),
+  beautySmooth: document.querySelector("#beauty-smooth"),
+  beautySmoothValue: document.querySelector("#beauty-smooth-value"),
+  beautyStatus: document.querySelector("#beauty-status"),
+  closeBeautyDialog: document.querySelector("#close-beauty-dialog"),
+  cancelBeauty: document.querySelector("#cancel-beauty"),
+  resetBeauty: document.querySelector("#reset-beauty"),
   fxDialog: document.querySelector("#fx-dialog"),
   fxForm: document.querySelector("#fx-form"),
   fxSpeedRow: document.querySelector("#fx-speed-row"),
   fxSpeed: document.querySelector("#fx-speed"),
   fxSpeedValue: document.querySelector("#fx-speed-value"),
+  fxSpeedPresets: document.querySelector("#fx-speed-presets"),
   fxPitchRow: document.querySelector("#fx-pitch-row"),
   fxPitch: document.querySelector("#fx-pitch"),
   fxPitchValue: document.querySelector("#fx-pitch-value"),
   fxPitchPresets: document.querySelector("#fx-pitch-presets"),
+  fxEqSection: document.querySelector("#fx-eq-section"),
+  fxEqPresets: document.querySelector("#fx-eq-presets"),
+  fxEqBass: document.querySelector("#fx-eq-bass"),
+  fxEqBassValue: document.querySelector("#fx-eq-bass-value"),
+  fxEqMid: document.querySelector("#fx-eq-mid"),
+  fxEqMidValue: document.querySelector("#fx-eq-mid-value"),
+  fxEqTreble: document.querySelector("#fx-eq-treble"),
+  fxEqTrebleValue: document.querySelector("#fx-eq-treble-value"),
+  fxEqHighpass: document.querySelector("#fx-eq-highpass"),
   fxFadeIn: document.querySelector("#fx-fade-in"),
   fxFadeInValue: document.querySelector("#fx-fade-in-value"),
   fxFadeOut: document.querySelector("#fx-fade-out"),
@@ -108,6 +171,8 @@ const elements = {
   video: document.querySelector("#video-preview"),
   audio: document.querySelector("#audio-preview"),
   image: document.querySelector("#image-preview"),
+  beautyCanvas: document.querySelector("#beauty-canvas"),
+  vignetteOverlay: document.querySelector("#vignette-overlay"),
   play: document.querySelector("#play-toggle"),
   seek: document.querySelector("#seek"),
   currentTime: document.querySelector("#current-time"),
@@ -146,6 +211,14 @@ const elements = {
   textDuration: document.querySelector("#text-duration"),
   textSize: document.querySelector("#text-size"),
   textColor: document.querySelector("#text-color"),
+  textFont: document.querySelector("#text-font"),
+  textAlign: document.querySelector("#text-align"),
+  textLineSpacing: document.querySelector("#text-line-spacing"),
+  textOutlineWidth: document.querySelector("#text-outline-width"),
+  textOutlineColor: document.querySelector("#text-outline-color"),
+  textBold: document.querySelector("#text-bold"),
+  textItalic: document.querySelector("#text-italic"),
+  textShadow: document.querySelector("#text-shadow"),
   textBgBox: document.querySelector("#text-bg-box"),
   textApplyTrackRow: document.querySelector("#text-apply-track-row"),
   textApplyTrack: document.querySelector("#text-apply-track"),
@@ -208,6 +281,7 @@ const state = {
   clipboard: null,
   statusTimer: null,
   exportInProgress: false,
+  exportCanceled: false,
   exportStartTime: 0,
   lastExportPath: null,
   canvas: null,
@@ -215,7 +289,16 @@ const state = {
   mediaTransformDrag: null,
   cropOriginal: null,
   colorOriginal: null,
+  maskOriginal: null,
+  maskShapeMode: "polygon",
+  maskPointDrag: null,
+  beautyOriginal: null,
   fxOriginal: null,
+  beautyPreviewBusy: false,
+  beautyPreviewFaces: null,
+  beautyPreviewClipId: null,
+  beautyPreviewFrameCount: 0,
+  fxEqPreset: "flat",
 };
 
 function activeMediaElement() {
@@ -762,11 +845,133 @@ function prepareExportDialog() {
   if (!elements.exportDialog.open) elements.exportDialog.showModal();
 }
 
+async function canvasToBytes(canvas, type, quality) {
+  const blob = await new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error("Frame encode failed"))),
+      type,
+      quality,
+    );
+  });
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function waitForSeek(video, targetTime) {
+  if (Math.abs(video.currentTime - targetTime) < 0.001 && video.readyState >= 2) {
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const onSeeked = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error("Could not seek video for Face Beauty pass"));
+    };
+    const cleanup = () => {
+      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("error", onError);
+    };
+    video.addEventListener("seeked", onSeeked, { once: true });
+    video.addEventListener("error", onError, { once: true });
+    video.currentTime = targetTime;
+  });
+}
+
+async function runFaceBeautyExportPass(payload, fps) {
+  const beautyClips = payload.clips.filter(
+    (clip) =>
+      ["video", "image"].includes(clip.type) &&
+      window.FaceBeauty?.isActive(clip.faceBeauty),
+  );
+  if (beautyClips.length === 0) return null;
+
+  await window.anonEditor.beautyBeginSession();
+  const overrides = {};
+  const workCanvas = document.createElement("canvas");
+
+  for (let idx = 0; idx < beautyClips.length; idx += 1) {
+    if (state.exportCanceled) return { canceled: true };
+    const clip = beautyClips[idx];
+    const asset = state.assets.find((a) => a.path === clip.assetPath);
+    if (!asset?.url) continue;
+    const beauty = Timeline.normalizeFaceBeauty(clip.faceBeauty);
+
+    if (clip.type === "image") {
+      elements.exportStage.textContent = `Applying Face Beauty (${idx + 1}/${beautyClips.length})…`;
+      const img = new Image();
+      img.src = asset.url;
+      await img.decode();
+      await window.FaceBeauty.processFrame(img, workCanvas, beauty);
+      const png = await canvasToBytes(workCanvas, "image/png");
+      overrides[clip.id] = await window.anonEditor.beautySaveImage(clip.id, png);
+      continue;
+    }
+
+    const vid = document.createElement("video");
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = "auto";
+    vid.src = asset.url;
+    await new Promise((resolve, reject) => {
+      vid.addEventListener("loadeddata", resolve, { once: true });
+      vid.addEventListener(
+        "error",
+        () => reject(new Error(`Could not load ${asset.name} for Face Beauty`)),
+        { once: true },
+      );
+    });
+
+    const srcDur = Math.max(0.05, clip.sourceOut - clip.sourceIn);
+    const totalFrames = Math.max(1, Math.round(srcDur * fps));
+    await window.anonEditor.beautyStartVideo(clip.id, fps);
+
+    let lastFaces = null;
+    for (let f = 0; f < totalFrames; f += 1) {
+      if (state.exportCanceled) {
+        await window.anonEditor.beautyCleanupSession();
+        return { canceled: true };
+      }
+      const t = Math.min(
+        Math.max(0, vid.duration - 0.001),
+        clip.sourceIn + f / fps,
+      );
+      await waitForSeek(vid, t);
+      const result = await window.FaceBeauty.processFrame(
+        vid,
+        workCanvas,
+        beauty,
+        null,
+      );
+      if (result.faces?.length > 0) lastFaces = result.faces;
+      else if (lastFaces) {
+        await window.FaceBeauty.processFrame(vid, workCanvas, beauty, lastFaces);
+      }
+      const jpg = await canvasToBytes(workCanvas, "image/jpeg", 0.96);
+      const ok = await window.anonEditor.beautyPushFrame(jpg);
+      if (!ok || state.exportCanceled) {
+        await window.anonEditor.beautyCleanupSession();
+        return { canceled: true };
+      }
+      const pct = Math.round(((f + 1) / totalFrames) * 100);
+      elements.exportProgress.value = ((idx + (f + 1) / totalFrames) / beautyClips.length) * 0.45;
+      elements.exportStage.textContent = `Applying Face Beauty (${idx + 1}/${beautyClips.length}) — ${pct}%`;
+    }
+    overrides[clip.id] = await window.anonEditor.beautyEndVideo();
+    vid.removeAttribute("src");
+    vid.load();
+  }
+
+  return { overrides };
+}
+
 async function exportTimeline() {
   if (state.exportInProgress || state.clips.length === 0) return;
   const canvas = currentCanvas();
   const fps = currentFps();
   state.exportInProgress = true;
+  state.exportCanceled = false;
   state.exportStartTime = 0;
   updateEditControls();
   elements.exportTitle.textContent = `Rendering ${canvas.resolution}p ${fps}fps video`;
@@ -782,9 +987,37 @@ async function exportTimeline() {
   elements.exportResultActions.hidden = true;
   if (!elements.exportDialog.open) elements.exportDialog.showModal();
 
+  let usedBeautySession = false;
   try {
-    const result = await window.anonEditor.exportVideo(projectPayload(), {
+    const payload = projectPayload();
+    const hasBeauty = payload.clips.some(
+      (clip) =>
+        ["video", "image"].includes(clip.type) &&
+        window.FaceBeauty?.isActive(clip.faceBeauty),
+    );
+    let outputPath = null;
+    let beautyOverrides = null;
+    if (hasBeauty) {
+      outputPath = await window.anonEditor.pickExportOutput(payload);
+      if (!outputPath) {
+        elements.exportDialog.close();
+        return;
+      }
+      usedBeautySession = true;
+      const pass = await runFaceBeautyExportPass(payload, fps);
+      if (pass?.canceled || state.exportCanceled) {
+        elements.exportDialog.close();
+        showStatus("Export canceled");
+        return;
+      }
+      beautyOverrides = pass?.overrides || null;
+      state.exportStartTime = 0;
+    }
+
+    const result = await window.anonEditor.exportVideo(payload, {
       quality: elements.exportQuality.value,
+      outputPath,
+      beautyOverrides,
     });
     if (!result || result.canceled) {
       elements.exportDialog.close();
@@ -808,6 +1041,11 @@ async function exportTimeline() {
     elements.openExportFile.hidden = false;
     showStatus(`${canvas.resolution}p ${fps}fps export completed and verified`);
   } catch (error) {
+    if (state.exportCanceled || error?.canceled) {
+      elements.exportDialog.close();
+      showStatus("Export canceled");
+      return;
+    }
     elements.exportTitle.textContent = "Export blocked";
     elements.exportStage.textContent = "No output file was published.";
     elements.exportVerification.textContent = error.message;
@@ -818,7 +1056,11 @@ async function exportTimeline() {
     elements.showExportFolder.hidden = true;
     elements.openExportFile.hidden = true;
   } finally {
+    if (usedBeautySession) {
+      window.anonEditor.beautyCleanupSession().catch(() => {});
+    }
     state.exportInProgress = false;
+    state.exportCanceled = false;
     elements.exportRunningActions.hidden = true;
     updateEditControls();
   }
@@ -917,17 +1159,31 @@ function mediaFramePercent(clip) {
 
 function colorCssFilter(clip) {
   const color = Timeline.normalizeColorAdjustment(clip?.colorAdjustment);
+  const exposure = color.exposure || 0;
+  const highlights = color.highlights || 0;
+  const shadows = color.shadows || 0;
+  const vibrance = color.vibrance || 0;
   if (
     Math.abs(color.brightness) <= 0.001 &&
     Math.abs(color.contrast - 100) <= 0.001 &&
     Math.abs(color.saturation - 100) <= 0.001 &&
-    Math.abs(color.warmth) <= 0.001
+    Math.abs(color.warmth) <= 0.001 &&
+    Math.abs(exposure) <= 0.001 &&
+    Math.abs(highlights) <= 0.001 &&
+    Math.abs(shadows) <= 0.001 &&
+    Math.abs(vibrance) <= 0.001
   ) {
     return "none";
   }
-  const brightness = Math.max(0, 100 + color.brightness);
-  const contrast = Math.max(0, color.contrast);
-  const saturation = Math.max(0, color.saturation);
+  const brightness = Math.max(
+    0,
+    100 + color.brightness + exposure * 0.8 + shadows * 0.25 + highlights * 0.25,
+  );
+  const contrast = Math.max(
+    0,
+    color.contrast + (highlights - shadows) * 0.25,
+  );
+  const saturation = Math.max(0, color.saturation + vibrance * 0.65);
   const warmth = color.warmth / 100;
   const sepia = Math.max(0, warmth) * 0.32;
   const hue = warmth < 0 ? Math.abs(warmth) * 10 : -warmth * 8;
@@ -935,6 +1191,125 @@ function colorCssFilter(clip) {
     `brightness(${brightness}%) contrast(${contrast}%) ` +
     `saturate(${saturation}%) sepia(${sepia}) hue-rotate(${hue}deg)`
   );
+}
+
+function maskCssUrl(clip) {
+  if (!clip?.mask?.enabled) return "none";
+  const mask = Timeline.normalizeMask(clip.mask);
+  if (mask.shape === "polygon" && mask.points.length < 3) return "none";
+
+  const filterDef =
+    mask.feather > 0
+      ? `<filter id="f" x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation="${(mask.feather * 0.35).toFixed(2)}"/></filter>`
+      : "";
+  const filterAttr = mask.feather > 0 ? ' filter="url(#f)"' : "";
+
+  const makeShape = (fill) => {
+    if (mask.shape === "polygon") {
+      const pts = mask.points.map((p) => `${p.x},${p.y}`).join(" ");
+      return `<polygon points="${pts}" fill="${fill}"${filterAttr}/>`;
+    }
+    if (mask.shape === "ellipse") {
+      return `<ellipse cx="${mask.x}" cy="${mask.y}" rx="${mask.width / 2}" ry="${mask.height / 2}" fill="${fill}"${filterAttr}/>`;
+    }
+    return `<rect x="${mask.x - mask.width / 2}" y="${mask.y - mask.height / 2}" width="${mask.width}" height="${mask.height}" fill="${fill}"${filterAttr}/>`;
+  };
+
+  let svg;
+  if (mask.invert) {
+    // Cut out inside: SVG <mask> uses luminance -> rendered rect has alpha=1 outside, alpha=0 inside
+    svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none">` +
+      `<defs>${filterDef}<mask id="m"><rect width="100" height="100" fill="white"/>${makeShape("black")}</mask></defs>` +
+      `<rect width="100" height="100" fill="white" mask="url(#m)"/></svg>`;
+  } else {
+    // Show inside: transparent canvas + white shape (alpha=1 inside, alpha=0 outside)
+    svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none">` +
+      `${filterDef ? `<defs>${filterDef}</defs>` : ""}${makeShape("white")}</svg>`;
+  }
+  return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
+}
+
+function syncVignetteOverlay(baseClip) {
+  const vig = Number(baseClip?.colorAdjustment?.vignette) || 0;
+  if (vig > 0.1) {
+    const strength = Math.min(0.85, (vig / 100) * 0.78);
+    const inner = Math.max(25, 62 - (vig / 100) * 28);
+    elements.vignetteOverlay.style.background =
+      `radial-gradient(circle, rgba(0,0,0,0) ${inner}%, rgba(0,0,0,${strength.toFixed(3)}) 100%)`;
+    elements.vignetteOverlay.style.opacity = "1";
+  } else {
+    elements.vignetteOverlay.style.opacity = "0";
+  }
+}
+
+function syncBeautyPreview(baseClip, forceDetect = false) {
+  const active = Boolean(
+    baseClip &&
+      state.timelinePreview &&
+      window.FaceBeauty?.isActive(baseClip.faceBeauty),
+  );
+  if (!active) {
+    if (!elements.beautyCanvas.hidden) {
+      elements.beautyCanvas.hidden = true;
+      elements.beautyCanvas.classList.remove("visible");
+      state.beautyPreviewFaces = null;
+      state.beautyPreviewClipId = null;
+    }
+    return;
+  }
+
+  const source =
+    baseClip.type === "video" ? elements.video : elements.image;
+  const ready =
+    baseClip.type === "video"
+      ? source.readyState >= 2 && source.videoWidth > 0
+      : source.complete && source.naturalWidth > 0;
+  if (!ready) return;
+
+  elements.beautyCanvas.hidden = false;
+  elements.beautyCanvas.classList.add("visible");
+  applyMediaClipStyle(elements.beautyCanvas, baseClip);
+  // Keep raw source visually hidden underneath while preserving video audio/playback
+  source.style.opacity = "0";
+
+  if (state.beautyPreviewBusy) return;
+  const beauty = Timeline.normalizeFaceBeauty(baseClip.faceBeauty);
+  const clipChanged = state.beautyPreviewClipId !== baseClip.id;
+  state.beautyPreviewClipId = baseClip.id;
+  state.beautyPreviewFrameCount += 1;
+  const reuseFaces =
+    !forceDetect &&
+    !clipChanged &&
+    state.timelinePlaying &&
+    state.beautyPreviewFaces &&
+    state.beautyPreviewFrameCount % 3 !== 0;
+
+  state.beautyPreviewBusy = true;
+  window.FaceBeauty.processFrame(
+    source,
+    elements.beautyCanvas,
+    beauty,
+    reuseFaces ? state.beautyPreviewFaces : null,
+  )
+    .then((res) => {
+      if (res?.faces?.length > 0) state.beautyPreviewFaces = res.faces;
+      if (elements.beautyDialog.open) {
+        elements.beautyStatus.textContent =
+          res?.faces?.length > 0
+            ? `Face detected (${res.faces.length}) — 100% offline local processing.`
+            : "No face detected in current frame — move to a frame with a face.";
+      }
+    })
+    .catch((err) => {
+      if (elements.beautyDialog.open) {
+        elements.beautyStatus.textContent = `Face Beauty warning: ${err.message}`;
+      }
+    })
+    .finally(() => {
+      state.beautyPreviewBusy = false;
+    });
 }
 
 function clipFadeFactor(clip, time = state.playhead) {
@@ -1012,6 +1387,15 @@ function applyMediaClipStyle(element, clip) {
           `${transform.crop.bottom * 100}% ${transform.crop.left * 100}%)`
       : "none",
   );
+  const maskUrl = maskCssUrl(clip);
+  setStyleIfChanged(element, "maskImage", maskUrl);
+  setStyleIfChanged(element, "webkitMaskImage", maskUrl);
+  setStyleIfChanged(element, "maskSize", maskUrl === "none" ? "" : "100% 100%");
+  setStyleIfChanged(
+    element,
+    "webkitMaskSize",
+    maskUrl === "none" ? "" : "100% 100%",
+  );
   setStyleIfChanged(element, "filter", colorCssFilter(clip));
   setStyleIfChanged(
     element,
@@ -1034,6 +1418,10 @@ function resetMediaClipStyle(element) {
     "transform",
     "willChange",
     "clipPath",
+    "maskImage",
+    "webkitMaskImage",
+    "maskSize",
+    "webkitMaskSize",
     "filter",
     "opacity",
   ]) {
@@ -1120,8 +1508,18 @@ function updateTransformControls() {
   elements.transformFit.disabled = !enabled;
   elements.transformFill.disabled = !enabled;
   elements.transformCrop.disabled = !enabled;
+  elements.transformMask.disabled = !enabled;
+  elements.transformBeauty.disabled = !enabled;
   elements.transformColor.disabled = !enabled;
   elements.transformReset.disabled = !enabled;
+  elements.transformMask.classList.toggle(
+    "active",
+    Boolean(enabled && clip?.mask?.enabled),
+  );
+  elements.transformBeauty.classList.toggle(
+    "active",
+    Boolean(enabled && window.FaceBeauty?.isActive(clip?.faceBeauty)),
+  );
 
   const mode = clip
     ? Timeline.normalizeTransform(clip.transform, clip.trackId).fitMode
@@ -1141,15 +1539,180 @@ function updateTransformControls() {
   }
 }
 
+function renderMaskEditor() {
+  const clip = selectedMediaClip();
+  const open =
+    Boolean(elements.maskDialog.open) &&
+    Boolean(clip) &&
+    state.timelinePreview &&
+    state.playhead >= clip.start &&
+    state.playhead < Timeline.clipEnd(clip);
+  elements.maskEditor.hidden = !open;
+  if (!open) return;
+
+  const transform = Timeline.mediaTransformAt(clip, state.playhead);
+  const frame = mediaFramePercent(clip);
+  const mask = Timeline.normalizeMask(clip.mask);
+
+  elements.maskEditor.style.left = `${transform.x}%`;
+  elements.maskEditor.style.top = `${transform.y}%`;
+  elements.maskEditor.style.width = `${frame.width * transform.scale}%`;
+  elements.maskEditor.style.height = `${frame.height * transform.scale}%`;
+  elements.maskEditor.style.transform = "translate(-50%, -50%)";
+  elements.maskEditor.style.cursor =
+    mask.shape === "polygon" ? "crosshair" : "default";
+
+  elements.maskEditorHandles.replaceChildren();
+  const ns = "http://www.w3.org/2000/svg";
+  elements.maskEditorSvg.replaceChildren();
+
+  if (mask.shape === "polygon") {
+    const pts = mask.points;
+    if (pts.length >= 2) {
+      const shapeEl = document.createElementNS(
+        ns,
+        pts.length >= 3 ? "polygon" : "polyline",
+      );
+      shapeEl.setAttribute(
+        "points",
+        pts.map((p) => `${p.x},${p.y}`).join(" "),
+      );
+      shapeEl.setAttribute(
+        "fill",
+        pts.length >= 3 ? "rgba(78, 230, 255, 0.12)" : "none",
+      );
+      shapeEl.setAttribute("stroke", "#4ee6ff");
+      shapeEl.setAttribute("stroke-width", "0.65");
+      shapeEl.setAttribute("stroke-dasharray", "2 1.2");
+      shapeEl.setAttribute("vector-effect", "non-scaling-stroke");
+      elements.maskEditorSvg.append(shapeEl);
+    }
+    pts.forEach((pt, idx) => {
+      const dot = document.createElement("div");
+      dot.className = `mask-point-handle${idx === 0 ? " first" : ""}`;
+      dot.style.left = `${pt.x}%`;
+      dot.style.top = `${pt.y}%`;
+      dot.title = `Titik ${idx + 1} — geser untuk pindah, klik kanan untuk hapus`;
+      dot.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        state.maskPointDrag = { clipId: clip.id, mode: "point", index: idx };
+      });
+      dot.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const nextPts = pts.filter((_p, i) => i !== idx);
+        state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+          shape: "polygon",
+          points: nextPts,
+          enabled: nextPts.length >= 3 ? elements.maskEnabled.checked : elements.maskEnabled.checked,
+        });
+        renderComposition();
+      });
+      elements.maskEditorHandles.append(dot);
+    });
+  } else {
+    const ell = document.createElementNS(ns, "ellipse");
+    ell.setAttribute("cx", String(mask.x));
+    ell.setAttribute("cy", String(mask.y));
+    ell.setAttribute("rx", String(mask.width / 2));
+    ell.setAttribute("ry", String(mask.height / 2));
+    ell.setAttribute("fill", "rgba(78, 230, 255, 0.12)");
+    ell.setAttribute("stroke", "#4ee6ff");
+    ell.setAttribute("stroke-width", "0.65");
+    ell.setAttribute("stroke-dasharray", "2 1.2");
+    ell.setAttribute("vector-effect", "non-scaling-stroke");
+    elements.maskEditorSvg.append(ell);
+
+    const centerDot = document.createElement("div");
+    centerDot.className = "mask-point-handle first";
+    centerDot.style.left = `${mask.x}%`;
+    centerDot.style.top = `${mask.y}%`;
+    centerDot.title = "Geser untuk pindah posisi elips";
+    centerDot.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      state.maskPointDrag = { clipId: clip.id, mode: "ellipse-center" };
+    });
+    elements.maskEditorHandles.append(centerDot);
+
+    const edgeDot = document.createElement("div");
+    edgeDot.className = "mask-point-handle";
+    edgeDot.style.left = `${clamp(mask.x + mask.width / 2, 0, 100)}%`;
+    edgeDot.style.top = `${clamp(mask.y + mask.height / 2, 0, 100)}%`;
+    edgeDot.title = "Geser untuk ubah ukuran elips";
+    edgeDot.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      state.maskPointDrag = { clipId: clip.id, mode: "ellipse-size" };
+    });
+    elements.maskEditorHandles.append(edgeDot);
+  }
+}
+
+function updateMaskPointDrag(event) {
+  const drag = state.maskPointDrag;
+  if (!drag) return;
+  const rect = elements.maskEditor.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const clip = state.clips.find((c) => c.id === drag.clipId);
+  if (!clip) return;
+  const mask = Timeline.normalizeMask(clip.mask);
+  const x = clamp(((event.clientX - rect.left) / rect.width) * 100, 0, 100);
+  const y = clamp(((event.clientY - rect.top) / rect.height) * 100, 0, 100);
+
+  if (drag.mode === "point") {
+    const nextPts = mask.points.map((p, idx) =>
+      idx === drag.index ? { x, y } : p,
+    );
+    state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+      shape: "polygon",
+      points: nextPts,
+    });
+  } else if (drag.mode === "ellipse-center") {
+    elements.maskX.value = String(x.toFixed(1));
+    elements.maskY.value = String(y.toFixed(1));
+    updateMaskDialogLabels();
+    state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+      shape: "ellipse",
+      x,
+      y,
+    });
+  } else if (drag.mode === "ellipse-size") {
+    const w = clamp(Math.abs(x - mask.x) * 2, 4, 100);
+    const h = clamp(Math.abs(y - mask.y) * 2, 4, 100);
+    elements.maskWidth.value = String(w.toFixed(1));
+    elements.maskHeight.value = String(h.toFixed(1));
+    updateMaskDialogLabels();
+    state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+      shape: "ellipse",
+      width: w,
+      height: h,
+    });
+  }
+  renderComposition();
+}
+
+function endMaskPointDrag() {
+  if (!state.maskPointDrag) return;
+  state.maskPointDrag = null;
+}
+
 function renderTransformBox() {
   const clip = selectedMediaClip();
+  const maskOpen = Boolean(elements.maskDialog.open);
   const active =
     clip &&
+    !maskOpen &&
     state.timelinePreview &&
     state.playhead >= clip.start &&
     state.playhead < Timeline.clipEnd(clip);
   elements.transformBox.classList.toggle("visible", Boolean(active));
   updateTransformControls();
+  renderMaskEditor();
   if (!active) return;
 
   const transform = Timeline.mediaTransformAt(clip, state.playhead);
@@ -3130,6 +3693,8 @@ function renderComposition() {
         asset.type === "video" ? elements.video : elements.image,
         baseClip,
       );
+      syncVignetteOverlay(baseClip);
+      syncBeautyPreview(baseClip, !state.timelinePlaying);
       if (asset.type === "video") {
         elements.video.muted = Boolean(
           baseClip.audioDetached || baseClip.muted,
@@ -3152,6 +3717,8 @@ function renderComposition() {
     elements.video.pause();
     elements.video.classList.remove("visible");
     elements.image.classList.remove("visible");
+    syncVignetteOverlay(null);
+    syncBeautyPreview(null, false);
     elements.play.disabled = true;
     elements.seek.disabled = true;
     elements.currentTime.textContent = "00:00";
@@ -3220,11 +3787,33 @@ function renderComposition() {
         text.title = "Text has manual position keyframes";
       }
       const position = Timeline.textPositionAt(clip, state.playhead);
+      const typo = Timeline.normalizeTextTypography(clip);
       text.style.left = `${position.x}%`;
       text.style.top = `${position.y}%`;
       text.style.color = clip.color;
+      text.style.fontFamily = typo.fontFamily || "inherit";
+      text.style.fontWeight = typo.fontWeight;
+      text.style.fontStyle = typo.fontStyle;
+      text.style.textAlign = typo.align;
       const previewHeight = elements.compositionSurface.clientHeight || 540;
-      text.style.fontSize = `${Math.max(8, (clip.fontSize * previewHeight) / currentCanvas().height)}px`;
+      const scaledFontPx = Math.max(
+        8,
+        (clip.fontSize * previewHeight) / currentCanvas().height,
+      );
+      text.style.fontSize = `${scaledFontPx}px`;
+      text.style.lineHeight = `${scaledFontPx + (typo.lineSpacing * previewHeight) / currentCanvas().height}px`;
+      if (typo.outlineWidth > 0) {
+        const strokePx = Math.max(
+          0.5,
+          (typo.outlineWidth * previewHeight) / currentCanvas().height,
+        );
+        text.style.webkitTextStroke = `${strokePx.toFixed(2)}px ${typo.outlineColor}`;
+      } else {
+        text.style.webkitTextStroke = "";
+      }
+      text.style.textShadow = typo.shadow
+        ? "2px 2px 4px rgba(0, 0, 0, 0.85)"
+        : "none";
       text.style.zIndex = String(zIndex + 200);
       text.addEventListener("pointerdown", (event) =>
         beginTextPositionDrag(event, clip.id),
@@ -3428,6 +4017,11 @@ function syncCompositionDuringPlayback() {
         : elements.image,
       baseClip,
     );
+    syncVignetteOverlay(baseClip);
+    syncBeautyPreview(baseClip, false);
+  } else {
+    syncVignetteOverlay(null);
+    syncBeautyPreview(null, false);
   }
 
   for (const video of overlayVideos()) {
@@ -3524,6 +4118,15 @@ function openTextDialog(mode) {
   elements.textDuration.value = String(clip ? Timeline.clipDuration(clip) : 5);
   elements.textSize.value = String(clip?.fontSize || 48);
   elements.textColor.value = clip?.color || "#ffffff";
+  const typo = Timeline.normalizeTextTypography(clip);
+  elements.textFont.value = typo.fontFamily || "";
+  elements.textAlign.value = typo.align;
+  elements.textLineSpacing.value = String(typo.lineSpacing);
+  elements.textOutlineWidth.value = String(typo.outlineWidth);
+  elements.textOutlineColor.value = typo.outlineColor;
+  elements.textBold.checked = typo.fontWeight === "bold";
+  elements.textItalic.checked = typo.fontStyle === "italic";
+  elements.textShadow.checked = typo.shadow;
   elements.textBgBox.checked = Boolean(clip?.bgBox);
 
   const trackTextCount =
@@ -3555,6 +4158,16 @@ function applyTextDialog() {
   const fontSize = Number(elements.textSize.value);
   const color = elements.textColor.value;
   const bgBox = elements.textBgBox.checked;
+  const typo = {
+    fontFamily: elements.textFont.value || "",
+    fontWeight: elements.textBold.checked ? "bold" : "normal",
+    fontStyle: elements.textItalic.checked ? "italic" : "normal",
+    outlineColor: elements.textOutlineColor.value || "#000000",
+    outlineWidth: Number(elements.textOutlineWidth.value) || 0,
+    shadow: elements.textShadow.checked,
+    align: elements.textAlign.value || "center",
+    lineSpacing: Number(elements.textLineSpacing.value) || 6,
+  };
 
   if (state.textDialogMode === "edit") {
     state.clips = Timeline.updateTextClip(state.clips, state.selectedClipId, {
@@ -3563,6 +4176,7 @@ function applyTextDialog() {
       fontSize,
       color,
       bgBox,
+      ...typo,
     });
     if (elements.textApplyTrack.checked) {
       const edited = state.clips.find(
@@ -3572,7 +4186,7 @@ function applyTextDialog() {
         state.clips = Timeline.updateTrackTextStyle(
           state.clips,
           edited.trackId,
-          { fontSize, color, bgBox, x: edited.x, y: edited.y },
+          { fontSize, color, bgBox, ...typo, x: edited.x, y: edited.y },
         );
       }
     }
@@ -3592,6 +4206,7 @@ function applyTextDialog() {
       fontSize,
       color,
       bgBox,
+      ...typo,
     });
     state.clips = [...state.clips, clip];
     state.selectedClipId = clip.id;
@@ -4028,18 +4643,30 @@ function applyCropDialog() {
 
 function colorValues() {
   return {
+    exposure: Number(elements.colorExposure.value),
     brightness: Number(elements.colorBrightness.value),
     contrast: Number(elements.colorContrast.value),
+    highlights: Number(elements.colorHighlights.value),
+    shadows: Number(elements.colorShadows.value),
     saturation: Number(elements.colorSaturation.value),
+    vibrance: Number(elements.colorVibrance.value),
     warmth: Number(elements.colorWarmth.value),
+    sharpen: Number(elements.colorSharpen.value),
+    vignette: Number(elements.colorVignette.value),
   };
 }
 
 function updateColorDialogLabels() {
+  elements.colorExposureValue.textContent = `${Number(elements.colorExposure.value)}`;
   elements.colorBrightnessValue.textContent = `${Number(elements.colorBrightness.value)}`;
   elements.colorContrastValue.textContent = `${Number(elements.colorContrast.value)}%`;
+  elements.colorHighlightsValue.textContent = `${Number(elements.colorHighlights.value)}`;
+  elements.colorShadowsValue.textContent = `${Number(elements.colorShadows.value)}`;
   elements.colorSaturationValue.textContent = `${Number(elements.colorSaturation.value)}%`;
+  elements.colorVibranceValue.textContent = `${Number(elements.colorVibrance.value)}`;
   elements.colorWarmthValue.textContent = `${Number(elements.colorWarmth.value)}`;
+  elements.colorSharpenValue.textContent = `${Number(elements.colorSharpen.value)}`;
+  elements.colorVignetteValue.textContent = `${Number(elements.colorVignette.value)}`;
 }
 
 function previewColor() {
@@ -4059,10 +4686,16 @@ function openColorDialog() {
   if (!clip) return;
   const color = Timeline.normalizeColorAdjustment(clip.colorAdjustment);
   state.colorOriginal = structuredClone(color);
+  elements.colorExposure.value = String(color.exposure || 0);
   elements.colorBrightness.value = String(color.brightness);
   elements.colorContrast.value = String(color.contrast);
+  elements.colorHighlights.value = String(color.highlights || 0);
+  elements.colorShadows.value = String(color.shadows || 0);
   elements.colorSaturation.value = String(color.saturation);
+  elements.colorVibrance.value = String(color.vibrance || 0);
   elements.colorWarmth.value = String(color.warmth);
+  elements.colorSharpen.value = String(color.sharpen || 0);
+  elements.colorVignette.value = String(color.vignette || 0);
   updateColorDialogLabels();
   if (!elements.colorDialog.open) elements.colorDialog.show();
 }
@@ -4082,10 +4715,16 @@ function cancelColorDialog() {
 }
 
 function resetColorDialog() {
+  elements.colorExposure.value = "0";
   elements.colorBrightness.value = "0";
   elements.colorContrast.value = "100";
+  elements.colorHighlights.value = "0";
+  elements.colorShadows.value = "0";
   elements.colorSaturation.value = "100";
+  elements.colorVibrance.value = "0";
   elements.colorWarmth.value = "0";
+  elements.colorSharpen.value = "0";
+  elements.colorVignette.value = "0";
   previewColor();
 }
 
@@ -4096,10 +4735,233 @@ function applyColorDialog() {
   commitEdit();
 }
 
+function syncMaskModeUi(shape) {
+  state.maskShapeMode = shape === "ellipse" ? "ellipse" : "polygon";
+  for (const btn of elements.maskModeButtons.querySelectorAll("button")) {
+    const isRectBtn = btn.dataset.shape === "rect";
+    btn.classList.toggle(
+      "active",
+      !isRectBtn && btn.dataset.shape === state.maskShapeMode,
+    );
+  }
+  const isPoly = state.maskShapeMode === "polygon";
+  elements.maskPointActions.hidden = !isPoly;
+  elements.maskEllipseControls.hidden = isPoly;
+  elements.maskHelpText.textContent = isPoly
+    ? "Klik langsung di preview untuk memasang titik mask. Geser titik untuk ubah bentuk, klik kanan titik untuk hapus."
+    : "Geser titik hijau di preview untuk pindah posisi elips, titik ungu untuk ubah ukuran.";
+}
+
+function maskValues(clip) {
+  const existing = clip ? Timeline.normalizeMask(clip.mask) : Timeline.normalizeMask(null);
+  return {
+    enabled: elements.maskEnabled.checked,
+    invert: elements.maskInvert.checked,
+    shape: state.maskShapeMode,
+    feather: Number(elements.maskFeather.value),
+    x: Number(elements.maskX.value),
+    y: Number(elements.maskY.value),
+    width: Number(elements.maskWidth.value),
+    height: Number(elements.maskHeight.value),
+    points: existing.points,
+  };
+}
+
+function updateMaskDialogLabels() {
+  elements.maskFeatherValue.textContent = `${Math.round(Number(elements.maskFeather.value))} px`;
+  elements.maskXValue.textContent = `${Number(elements.maskX.value).toFixed(0)}%`;
+  elements.maskYValue.textContent = `${Number(elements.maskY.value).toFixed(0)}%`;
+  elements.maskWidthValue.textContent = `${Number(elements.maskWidth.value).toFixed(0)}%`;
+  elements.maskHeightValue.textContent = `${Number(elements.maskHeight.value).toFixed(0)}%`;
+}
+
+function previewMask() {
+  const clip = selectedMediaClip();
+  if (!clip) return;
+  updateMaskDialogLabels();
+  state.clips = Timeline.updateClipMask(state.clips, clip.id, maskValues(clip));
+  renderComposition();
+}
+
+function openMaskDialog() {
+  const clip = selectedMediaClip();
+  if (!clip) return;
+  const mask = Timeline.normalizeMask(clip.mask);
+  state.maskOriginal = structuredClone(mask);
+  const initialShape = mask.shape === "ellipse" ? "ellipse" : "polygon";
+  elements.maskEnabled.checked = mask.enabled;
+  elements.maskInvert.checked = mask.invert;
+  elements.maskFeather.value = String(mask.feather);
+  elements.maskX.value = String(mask.x);
+  elements.maskY.value = String(mask.y);
+  elements.maskWidth.value = String(mask.width);
+  elements.maskHeight.value = String(mask.height);
+  syncMaskModeUi(initialShape);
+  updateMaskDialogLabels();
+  if (!elements.maskDialog.open) elements.maskDialog.show();
+  renderComposition();
+}
+
+function cancelMaskDialog() {
+  const clip = selectedMediaClip();
+  if (clip && state.maskOriginal) {
+    state.clips = Timeline.updateClipMask(
+      state.clips,
+      clip.id,
+      state.maskOriginal,
+    );
+  }
+  state.maskOriginal = null;
+  elements.maskDialog.close();
+  renderComposition();
+}
+
+function resetMaskDialog() {
+  const clip = selectedMediaClip();
+  elements.maskEnabled.checked = false;
+  elements.maskInvert.checked = false;
+  elements.maskFeather.value = "0";
+  elements.maskX.value = "50";
+  elements.maskY.value = "50";
+  elements.maskWidth.value = "50";
+  elements.maskHeight.value = "50";
+  syncMaskModeUi("polygon");
+  updateMaskDialogLabels();
+  if (clip) {
+    state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+      enabled: false,
+      invert: false,
+      shape: "polygon",
+      points: [],
+      feather: 0,
+      x: 50,
+      y: 50,
+      width: 50,
+      height: 50,
+    });
+    renderComposition();
+  }
+}
+
+function applyMaskDialog() {
+  previewMask();
+  state.maskOriginal = null;
+  elements.maskDialog.close();
+  renderComposition();
+  commitEdit();
+}
+
+function beautyValues() {
+  return {
+    enabled: elements.beautyEnabled.checked,
+    slim: Number(elements.beautySlim.value),
+    brighten: Number(elements.beautyBrighten.value),
+    smooth: Number(elements.beautySmooth.value),
+  };
+}
+
+function updateBeautyDialogLabels() {
+  elements.beautySlimValue.textContent = `${Math.round(Number(elements.beautySlim.value))}%`;
+  elements.beautyBrightenValue.textContent = `${Math.round(Number(elements.beautyBrighten.value))}%`;
+  elements.beautySmoothValue.textContent = `${Math.round(Number(elements.beautySmooth.value))}%`;
+}
+
+function previewBeauty() {
+  const clip = selectedMediaClip();
+  if (!clip) return;
+  const vals = beautyValues();
+  if (
+    !vals.enabled &&
+    (vals.slim > 0 || vals.brighten > 0 || vals.smooth > 0)
+  ) {
+    elements.beautyEnabled.checked = true;
+    vals.enabled = true;
+  }
+  updateBeautyDialogLabels();
+  state.clips = Timeline.updateClipFaceBeauty(state.clips, clip.id, vals);
+  renderComposition();
+}
+
+function openBeautyDialog() {
+  const clip = selectedMediaClip();
+  if (!clip) return;
+  const beauty = Timeline.normalizeFaceBeauty(clip.faceBeauty);
+  state.beautyOriginal = structuredClone(beauty);
+  elements.beautyEnabled.checked = beauty.enabled;
+  elements.beautySlim.value = String(beauty.slim);
+  elements.beautyBrighten.value = String(beauty.brighten);
+  elements.beautySmooth.value = String(beauty.smooth);
+  elements.beautyStatus.textContent =
+    "100% offline local face tracking — no cloud upload.";
+  updateBeautyDialogLabels();
+  if (!elements.beautyDialog.open) elements.beautyDialog.show();
+}
+
+function cancelBeautyDialog() {
+  const clip = selectedMediaClip();
+  if (clip && state.beautyOriginal) {
+    state.clips = Timeline.updateClipFaceBeauty(
+      state.clips,
+      clip.id,
+      state.beautyOriginal,
+    );
+    renderComposition();
+  }
+  state.beautyOriginal = null;
+  elements.beautyDialog.close();
+}
+
+function resetBeautyDialog() {
+  elements.beautyEnabled.checked = false;
+  elements.beautySlim.value = "0";
+  elements.beautyBrighten.value = "0";
+  elements.beautySmooth.value = "0";
+  updateBeautyDialogLabels();
+  const clip = selectedMediaClip();
+  if (clip) {
+    state.clips = Timeline.updateClipFaceBeauty(state.clips, clip.id, {
+      enabled: false,
+      slim: 0,
+      brighten: 0,
+      smooth: 0,
+    });
+    renderComposition();
+  }
+}
+
+function applyBeautyDialog() {
+  const clip = selectedMediaClip();
+  if (clip) {
+    state.clips = Timeline.updateClipFaceBeauty(
+      state.clips,
+      clip.id,
+      beautyValues(),
+    );
+    renderComposition();
+  }
+  state.beautyOriginal = null;
+  elements.beautyDialog.close();
+  commitEdit();
+}
+
+const AUDIO_EQ_PRESETS = {
+  flat: { bass: 0, mid: 0, treble: 0, highpass: false },
+  "clear-voice": { bass: -2, mid: 4, treble: 2.5, highpass: true },
+  podcast: { bass: 3, mid: 2.5, treble: 1.5, highpass: true },
+  "de-hiss": { bass: 0, mid: 1, treble: -6, highpass: true },
+};
+
 function fxValues() {
   return {
     speed: Number(elements.fxSpeed.value),
     pitch: Number(elements.fxPitch.value),
+    audioEq: {
+      preset: state.fxEqPreset || "custom",
+      bass: Number(elements.fxEqBass.value),
+      mid: Number(elements.fxEqMid.value),
+      treble: Number(elements.fxEqTreble.value),
+      highpass: elements.fxEqHighpass.checked,
+    },
     fadeIn: Number(elements.fxFadeIn.value),
     fadeOut: Number(elements.fxFadeOut.value),
   };
@@ -4108,10 +4970,16 @@ function fxValues() {
 function updateFxDialogLabels() {
   const speed = Number(elements.fxSpeed.value);
   const pitch = Math.round(Number(elements.fxPitch.value));
+  const bass = Number(elements.fxEqBass.value);
+  const mid = Number(elements.fxEqMid.value);
+  const treble = Number(elements.fxEqTreble.value);
   const fIn = Number(elements.fxFadeIn.value);
   const fOut = Number(elements.fxFadeOut.value);
   elements.fxSpeedValue.textContent = `${speed.toFixed(2)}x`;
   elements.fxPitchValue.textContent = `${pitch > 0 ? "+" : ""}${pitch} st`;
+  elements.fxEqBassValue.textContent = `${bass > 0 ? "+" : ""}${bass} dB`;
+  elements.fxEqMidValue.textContent = `${mid > 0 ? "+" : ""}${mid} dB`;
+  elements.fxEqTrebleValue.textContent = `${treble > 0 ? "+" : ""}${treble} dB`;
   elements.fxFadeInValue.textContent = `${fIn.toFixed(1)}s`;
   elements.fxFadeOutValue.textContent = `${fOut.toFixed(1)}s`;
 }
@@ -4129,17 +4997,26 @@ function openFxDialog() {
   const clip = selectedClip();
   if (!clip || clip.type === "blur") return;
   const hasTimeAudio = ["video", "audio"].includes(clip.type);
+  const eq = Timeline.normalizeAudioEq(clip.audioEq);
+  state.fxEqPreset = eq.preset;
   state.fxOriginal = {
     speed: Timeline.clipSpeed(clip),
     pitch: Math.round(Number(clip.pitch) || 0),
+    audioEq: structuredClone(eq),
     fadeIn: Number(clip.fadeIn) || 0,
     fadeOut: Number(clip.fadeOut) || 0,
   };
   elements.fxSpeedRow.hidden = !hasTimeAudio;
+  elements.fxSpeedPresets.hidden = !hasTimeAudio;
   elements.fxPitchRow.hidden = !hasTimeAudio;
   elements.fxPitchPresets.hidden = !hasTimeAudio;
+  elements.fxEqSection.hidden = !hasTimeAudio;
   elements.fxSpeed.value = String(state.fxOriginal.speed);
   elements.fxPitch.value = String(state.fxOriginal.pitch);
+  elements.fxEqBass.value = String(eq.bass);
+  elements.fxEqMid.value = String(eq.mid);
+  elements.fxEqTreble.value = String(eq.treble);
+  elements.fxEqHighpass.checked = eq.highpass;
   elements.fxFadeIn.value = String(state.fxOriginal.fadeIn);
   elements.fxFadeOut.value = String(state.fxOriginal.fadeOut);
   updateFxDialogLabels();
@@ -4162,8 +5039,13 @@ function cancelFxDialog() {
 }
 
 function resetFxDialog() {
+  state.fxEqPreset = "flat";
   elements.fxSpeed.value = "1";
   elements.fxPitch.value = "0";
+  elements.fxEqBass.value = "0";
+  elements.fxEqMid.value = "0";
+  elements.fxEqTreble.value = "0";
+  elements.fxEqHighpass.checked = false;
   elements.fxFadeIn.value = "0";
   elements.fxFadeOut.value = "0";
   previewFx();
@@ -4206,6 +5088,8 @@ elements.transformFill.addEventListener("click", () =>
   applyTransformMode("fill"),
 );
 elements.transformCrop.addEventListener("click", openCropDialog);
+elements.transformMask.addEventListener("click", openMaskDialog);
+elements.transformBeauty.addEventListener("click", openBeautyDialog);
 elements.transformColor.addEventListener("click", openColorDialog);
 elements.clipFx.addEventListener("click", openFxDialog);
 elements.transformReset.addEventListener("click", resetSelectedTransform);
@@ -4235,10 +5119,16 @@ elements.cropDialog.addEventListener("cancel", (event) => {
   cancelCropDialog();
 });
 for (const input of [
+  elements.colorExposure,
   elements.colorBrightness,
   elements.colorContrast,
+  elements.colorHighlights,
+  elements.colorShadows,
   elements.colorSaturation,
+  elements.colorVibrance,
   elements.colorWarmth,
+  elements.colorSharpen,
+  elements.colorVignette,
 ]) {
   input.addEventListener("input", previewColor);
 }
@@ -4253,6 +5143,128 @@ elements.colorDialog.addEventListener("cancel", (event) => {
   event.preventDefault();
   cancelColorDialog();
 });
+for (const btn of elements.maskModeButtons.querySelectorAll("button")) {
+  btn.addEventListener("click", () => {
+    const clip = selectedMediaClip();
+    if (!clip) return;
+    const mode = btn.dataset.shape;
+    if (mode === "rect") {
+      syncMaskModeUi("polygon");
+      elements.maskEnabled.checked = true;
+      state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+        enabled: true,
+        shape: "polygon",
+        points: [
+          { x: 25, y: 25 },
+          { x: 75, y: 25 },
+          { x: 75, y: 75 },
+          { x: 25, y: 75 },
+        ],
+      });
+      renderComposition();
+      return;
+    }
+    syncMaskModeUi(mode);
+    elements.maskEnabled.checked = true;
+    state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+      enabled: true,
+      shape: mode,
+    });
+    renderComposition();
+  });
+}
+elements.maskUndoPoint.addEventListener("click", () => {
+  const clip = selectedMediaClip();
+  if (!clip) return;
+  const mask = Timeline.normalizeMask(clip.mask);
+  if (mask.points.length === 0) return;
+  state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+    shape: "polygon",
+    points: mask.points.slice(0, -1),
+  });
+  renderComposition();
+});
+elements.maskClearPoints.addEventListener("click", () => {
+  const clip = selectedMediaClip();
+  if (!clip) return;
+  state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+    shape: "polygon",
+    points: [],
+  });
+  renderComposition();
+});
+elements.maskEditor.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || state.maskShapeMode !== "polygon") return;
+  if (event.target.classList.contains("mask-point-handle")) return;
+  const clip = selectedMediaClip();
+  if (!clip) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const rect = elements.maskEditor.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const x = clamp(((event.clientX - rect.left) / rect.width) * 100, 0, 100);
+  const y = clamp(((event.clientY - rect.top) / rect.height) * 100, 0, 100);
+  const mask = Timeline.normalizeMask(clip.mask);
+  const nextPts = [...mask.points, { x, y }];
+  elements.maskEnabled.checked = true;
+  state.clips = Timeline.updateClipMask(state.clips, clip.id, {
+    enabled: true,
+    shape: "polygon",
+    points: nextPts,
+  });
+  renderComposition();
+});
+for (const input of [
+  elements.maskEnabled,
+  elements.maskInvert,
+  elements.maskFeather,
+  elements.maskX,
+  elements.maskY,
+  elements.maskWidth,
+  elements.maskHeight,
+]) {
+  input.addEventListener("input", previewMask);
+  input.addEventListener("change", previewMask);
+}
+elements.maskForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  applyMaskDialog();
+});
+elements.closeMaskDialog.addEventListener("click", cancelMaskDialog);
+elements.cancelMask.addEventListener("click", cancelMaskDialog);
+elements.resetMask.addEventListener("click", resetMaskDialog);
+elements.maskDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  cancelMaskDialog();
+});
+elements.beautyEnabled.addEventListener("change", () => {
+  const clip = selectedMediaClip();
+  if (!clip) return;
+  state.clips = Timeline.updateClipFaceBeauty(
+    state.clips,
+    clip.id,
+    beautyValues(),
+  );
+  renderComposition();
+});
+for (const input of [
+  elements.beautySlim,
+  elements.beautyBrighten,
+  elements.beautySmooth,
+]) {
+  input.addEventListener("input", previewBeauty);
+}
+elements.beautyForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  applyBeautyDialog();
+});
+elements.closeBeautyDialog.addEventListener("click", cancelBeautyDialog);
+elements.cancelBeauty.addEventListener("click", cancelBeautyDialog);
+elements.resetBeauty.addEventListener("click", resetBeautyDialog);
+elements.beautyDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  cancelBeautyDialog();
+});
 for (const input of [
   elements.fxSpeed,
   elements.fxPitch,
@@ -4261,9 +5273,42 @@ for (const input of [
 ]) {
   input.addEventListener("input", previewFx);
 }
+for (const input of [
+  elements.fxEqBass,
+  elements.fxEqMid,
+  elements.fxEqTreble,
+  elements.fxEqHighpass,
+]) {
+  input.addEventListener("input", () => {
+    state.fxEqPreset = "custom";
+    previewFx();
+  });
+  input.addEventListener("change", () => {
+    state.fxEqPreset = "custom";
+    previewFx();
+  });
+}
+for (const btn of elements.fxSpeedPresets.querySelectorAll("button")) {
+  btn.addEventListener("click", () => {
+    elements.fxSpeed.value = btn.dataset.speed;
+    previewFx();
+  });
+}
 for (const btn of elements.fxPitchPresets.querySelectorAll("button")) {
   btn.addEventListener("click", () => {
     elements.fxPitch.value = btn.dataset.pitch;
+    previewFx();
+  });
+}
+for (const btn of elements.fxEqPresets.querySelectorAll("button")) {
+  btn.addEventListener("click", () => {
+    const presetName = btn.dataset.eq;
+    const preset = AUDIO_EQ_PRESETS[presetName] || AUDIO_EQ_PRESETS.flat;
+    state.fxEqPreset = presetName;
+    elements.fxEqBass.value = String(preset.bass);
+    elements.fxEqMid.value = String(preset.mid);
+    elements.fxEqTreble.value = String(preset.treble);
+    elements.fxEqHighpass.checked = Boolean(preset.highpass);
     previewFx();
   });
 }
@@ -4281,6 +5326,7 @@ elements.fxDialog.addEventListener("cancel", (event) => {
 elements.exportVideo.addEventListener("click", prepareExportDialog);
 elements.startExport.addEventListener("click", exportTimeline);
 elements.abortExport.addEventListener("click", async () => {
+  state.exportCanceled = true;
   elements.abortExport.disabled = true;
   elements.exportStage.textContent = "Canceling export…";
   await window.anonEditor.cancelExport();
@@ -4671,6 +5717,7 @@ function flushPointerMove() {
   updateTextPosition(event);
   updateBlurTransform(event);
   updateMediaTransform(event);
+  updateMaskPointDrag(event);
   resizeTimeline(event);
 }
 
@@ -4685,6 +5732,7 @@ function finishPointerInteractions() {
   endTrackDrag();
   endBlurTransform();
   endMediaTransform();
+  endMaskPointDrag();
   endTimelineResize();
   const movedText = Boolean(state.textDrag);
   state.textDrag = null;
@@ -4699,6 +5747,7 @@ document.addEventListener("pointermove", (event) => {
     !state.textDrag &&
     !state.blurDrag &&
     !state.mediaTransformDrag &&
+    !state.maskPointDrag &&
     !state.timelineResizeDrag
   ) {
     return;
@@ -4936,9 +5985,46 @@ window.addEventListener("resize", () => {
   updateCanvasSurface();
   updateFpsButtons();
 });
+elements.video.addEventListener("seeked", () => {
+  if (!state.timelinePreview) return;
+  const baseClip = state.clips.find((c) => c.id === state.baseClipId);
+  if (baseClip && window.FaceBeauty?.isActive(baseClip.faceBeauty)) {
+    syncBeautyPreview(baseClip, true);
+  }
+});
+
+elements.image.addEventListener("load", () => {
+  if (!state.timelinePreview) return;
+  const baseClip = state.clips.find((c) => c.id === state.baseClipId);
+  if (baseClip && window.FaceBeauty?.isActive(baseClip.faceBeauty)) {
+    syncBeautyPreview(baseClip, true);
+  }
+});
+
+async function loadSystemFontOptions() {
+  try {
+    const fonts = await window.anonEditor.listFonts();
+    if (!Array.isArray(fonts)) return;
+    elements.textFont.replaceChildren();
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "Default";
+    elements.textFont.append(defOpt);
+    for (const name of fonts) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      elements.textFont.append(opt);
+    }
+  } catch {
+    // Keep Default option if font listing fails.
+  }
+}
+
 state.history = History.create(captureEditingState());
 state.savedHistoryPresent = state.history.present;
 updateEditControls();
+loadSystemFontOptions();
 requestAnimationFrame(() => {
   renderTimeline();
   updateCanvasSurface();

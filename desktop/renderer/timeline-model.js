@@ -27,7 +27,7 @@
   }
 
   function clipSpeed(clip) {
-    return roundTime(clampNumber(clip?.speed ?? 1, 0.5, 2));
+    return roundTime(clampNumber(clip?.speed ?? 1, 0.1, 4));
   }
 
   function clipDuration(clip) {
@@ -136,11 +136,94 @@
   }
 
   function normalizeColorAdjustment(adjustment) {
-    return {
+    const result = {
       brightness: roundTime(clampNumber(adjustment?.brightness ?? 0, -100, 100)),
       contrast: roundTime(clampNumber(adjustment?.contrast ?? 100, 0, 200)),
       saturation: roundTime(clampNumber(adjustment?.saturation ?? 100, 0, 200)),
       warmth: roundTime(clampNumber(adjustment?.warmth ?? 0, -100, 100)),
+    };
+    const exposure = roundTime(clampNumber(adjustment?.exposure ?? 0, -100, 100));
+    const highlights = roundTime(clampNumber(adjustment?.highlights ?? 0, -100, 100));
+    const shadows = roundTime(clampNumber(adjustment?.shadows ?? 0, -100, 100));
+    const vibrance = roundTime(clampNumber(adjustment?.vibrance ?? 0, -100, 100));
+    const sharpen = roundTime(clampNumber(adjustment?.sharpen ?? 0, 0, 100));
+    const vignette = roundTime(clampNumber(adjustment?.vignette ?? 0, 0, 100));
+    if (exposure !== 0) result.exposure = exposure;
+    if (highlights !== 0) result.highlights = highlights;
+    if (shadows !== 0) result.shadows = shadows;
+    if (vibrance !== 0) result.vibrance = vibrance;
+    if (sharpen !== 0) result.sharpen = sharpen;
+    if (vignette !== 0) result.vignette = vignette;
+    return result;
+  }
+
+  function normalizeMask(mask) {
+    const shape = ["rect", "ellipse", "polygon"].includes(mask?.shape)
+      ? mask.shape
+      : "polygon";
+    const rawPoints = Array.isArray(mask?.points) ? mask.points : [];
+    const points = rawPoints
+      .filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
+      .slice(0, 64)
+      .map((p) => ({
+        x: roundTime(clampNumber(Number(p.x), 0, 100)),
+        y: roundTime(clampNumber(Number(p.y), 0, 100)),
+      }));
+    return {
+      enabled: Boolean(mask?.enabled),
+      shape,
+      invert: Boolean(mask?.invert),
+      x: roundTime(clampNumber(mask?.x ?? 50, 0, 100)),
+      y: roundTime(clampNumber(mask?.y ?? 50, 0, 100)),
+      width: roundTime(clampNumber(mask?.width ?? 50, 2, 100)),
+      height: roundTime(clampNumber(mask?.height ?? 50, 2, 100)),
+      feather: Math.round(clampNumber(mask?.feather ?? 0, 0, 30)),
+      points,
+    };
+  }
+
+  function normalizeAudioEq(eq) {
+    const preset = ["flat", "clear-voice", "podcast", "de-hiss", "custom"].includes(eq?.preset)
+      ? eq.preset
+      : "flat";
+    return {
+      preset,
+      bass: roundTime(clampNumber(eq?.bass ?? 0, -12, 12)),
+      mid: roundTime(clampNumber(eq?.mid ?? 0, -12, 12)),
+      treble: roundTime(clampNumber(eq?.treble ?? 0, -12, 12)),
+      highpass: Boolean(eq?.highpass),
+    };
+  }
+
+  function normalizeFaceBeauty(beauty) {
+    return {
+      enabled: Boolean(beauty?.enabled),
+      slim: Math.round(clampNumber(beauty?.slim ?? 0, 0, 100)),
+      brighten: Math.round(clampNumber(beauty?.brighten ?? 0, 0, 100)),
+      smooth: Math.round(clampNumber(beauty?.smooth ?? 0, 0, 100)),
+    };
+  }
+
+  function normalizeTextTypography(input) {
+    const fontFamily = String(input?.fontFamily || "").trim().slice(0, 128);
+    const fontWeight = input?.fontWeight === "bold" ? "bold" : "normal";
+    const fontStyle = input?.fontStyle === "italic" ? "italic" : "normal";
+    const outlineColor = /^#[0-9a-f]{6}$/i.test(input?.outlineColor)
+      ? input.outlineColor
+      : "#000000";
+    const outlineWidth = Math.round(clampNumber(input?.outlineWidth ?? 0, 0, 12));
+    const shadow = Boolean(input?.shadow);
+    const align = ["left", "center", "right"].includes(input?.align) ? input.align : "center";
+    const lineSpacing = Math.round(clampNumber(input?.lineSpacing ?? 6, 0, 40));
+    return {
+      fontFamily,
+      fontWeight,
+      fontStyle,
+      outlineColor,
+      outlineWidth,
+      shadow,
+      align,
+      lineSpacing,
     };
   }
 
@@ -183,11 +266,29 @@
     x = 50,
     y = 50,
     bgBox = false,
+    fontFamily = "",
+    fontWeight = "normal",
+    fontStyle = "normal",
+    outlineColor = "#000000",
+    outlineWidth = 0,
+    shadow = false,
+    align = "center",
+    lineSpacing = 6,
   }) {
     if (!id) throw new Error("A text clip id is required");
     const normalizedText = String(text || "").trim();
     if (!normalizedText) throw new Error("Text cannot be empty");
     const normalizedDuration = Math.max(MIN_CLIP_DURATION, finiteNumber(duration, 5));
+    const typo = normalizeTextTypography({
+      fontFamily,
+      fontWeight,
+      fontStyle,
+      outlineColor,
+      outlineWidth,
+      shadow,
+      align,
+      lineSpacing,
+    });
 
     return {
       id,
@@ -205,6 +306,7 @@
       x: roundTime(clampNumber(x, 0, 100)),
       y: roundTime(clampNumber(y, 0, 100)),
       bgBox: Boolean(bgBox),
+      ...typo,
       fadeIn: 0,
       fadeOut: 0,
       keyframes: [],
@@ -647,6 +749,16 @@
         changes.duration === undefined
           ? clipDuration(clip)
           : Math.max(MIN_CLIP_DURATION, finiteNumber(Number(changes.duration), 5));
+      const typo = normalizeTextTypography({
+        fontFamily: changes.fontFamily ?? clip.fontFamily,
+        fontWeight: changes.fontWeight ?? clip.fontWeight,
+        fontStyle: changes.fontStyle ?? clip.fontStyle,
+        outlineColor: changes.outlineColor ?? clip.outlineColor,
+        outlineWidth: changes.outlineWidth ?? clip.outlineWidth,
+        shadow: changes.shadow ?? clip.shadow,
+        align: changes.align ?? clip.align,
+        lineSpacing: changes.lineSpacing ?? clip.lineSpacing,
+      });
       return {
         ...clip,
         text:
@@ -662,6 +774,7 @@
         x: changes.x === undefined ? clip.x : roundTime(clampNumber(changes.x, 0, 100)),
         y: changes.y === undefined ? clip.y : roundTime(clampNumber(changes.y, 0, 100)),
         bgBox: changes.bgBox === undefined ? Boolean(clip.bgBox) : Boolean(changes.bgBox),
+        ...typo,
         keyframes: normalizeTextKeyframes(
           changes.keyframes ?? clip.keyframes,
           clip.sourceIn + duration,
@@ -952,10 +1065,13 @@
       const next = { ...clip };
       if (["video", "audio"].includes(clip.type)) {
         if (changes.speed !== undefined) {
-          next.speed = roundTime(clampNumber(changes.speed, 0.5, 2));
+          next.speed = roundTime(clampNumber(changes.speed, 0.1, 4));
         }
         if (changes.pitch !== undefined) {
           next.pitch = Math.round(clampNumber(changes.pitch, -12, 12));
+        }
+        if (changes.audioEq !== undefined) {
+          next.audioEq = normalizeAudioEq({ ...normalizeAudioEq(clip.audioEq), ...changes.audioEq });
         }
       }
       if (changes.fadeIn !== undefined) {
@@ -968,9 +1084,42 @@
     });
   }
 
+  function updateClipMask(clips, clipId, changes) {
+    return updateClip(clips, clipId, (clip) => {
+      if (!["video", "image"].includes(clip.type)) return clip;
+      return {
+        ...clip,
+        mask: normalizeMask({ ...normalizeMask(clip.mask), ...changes }),
+      };
+    });
+  }
+
+  function updateClipFaceBeauty(clips, clipId, changes) {
+    return updateClip(clips, clipId, (clip) => {
+      if (!["video", "image"].includes(clip.type)) return clip;
+      return {
+        ...clip,
+        faceBeauty: normalizeFaceBeauty({
+          ...normalizeFaceBeauty(clip.faceBeauty),
+          ...changes,
+        }),
+      };
+    });
+  }
+
   function updateTrackTextStyle(clips, trackId, style) {
     return clips.map((clip) => {
       if (clip.type !== "text" || clip.trackId !== trackId) return clip;
+      const typo = normalizeTextTypography({
+        fontFamily: style.fontFamily ?? clip.fontFamily,
+        fontWeight: style.fontWeight ?? clip.fontWeight,
+        fontStyle: style.fontStyle ?? clip.fontStyle,
+        outlineColor: style.outlineColor ?? clip.outlineColor,
+        outlineWidth: style.outlineWidth ?? clip.outlineWidth,
+        shadow: style.shadow ?? clip.shadow,
+        align: style.align ?? clip.align,
+        lineSpacing: style.lineSpacing ?? clip.lineSpacing,
+      });
       return {
         ...clip,
         fontSize:
@@ -982,6 +1131,7 @@
             ? clip.color
             : style.color,
         bgBox: style.bgBox === undefined ? Boolean(clip.bgBox) : Boolean(style.bgBox),
+        ...typo,
         x: style.x === undefined ? clip.x : roundTime(clampNumber(style.x, 0, 100)),
         y: style.y === undefined ? clip.y : roundTime(clampNumber(style.y, 0, 100)),
       };
@@ -1011,6 +1161,10 @@
     findClipsAt,
     moveClip,
     normalizeColorAdjustment,
+    normalizeMask,
+    normalizeAudioEq,
+    normalizeFaceBeauty,
+    normalizeTextTypography,
     normalizeTransform,
     normalizeBlurEffect,
     normalizeBlurKeyframes,
@@ -1031,6 +1185,8 @@
     removeMediaKeyframeAtTime,
     clearMediaKeyframes,
     updateClipColorAdjustment,
+    updateClipMask,
+    updateClipFaceBeauty,
     updateAudioClip,
     updateClipEffects,
     updateTrackTextStyle,

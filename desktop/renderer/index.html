@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' file: blob: data:; media-src 'self' file: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' file: blob: data:; media-src 'self' file: blob:; connect-src 'self' file: blob: data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Anon Editor</title>
@@ -126,6 +126,8 @@
                 <video id="video-preview" class="preview-media" preload="metadata"></video>
                 <audio id="audio-preview" preload="metadata"></audio>
                 <img id="image-preview" class="preview-media" alt="Selected media preview" />
+                <canvas id="beauty-canvas" class="preview-media beauty-canvas" hidden></canvas>
+                <div id="vignette-overlay" class="vignette-overlay"></div>
                 <div id="overlay-stage" class="overlay-stage"></div>
               </div>
               <div id="transform-box" class="transform-box">
@@ -133,6 +135,10 @@
                 <span class="transform-handle ne" data-handle="ne"></span>
                 <span class="transform-handle sw" data-handle="sw"></span>
                 <span class="transform-handle se" data-handle="se"></span>
+              </div>
+              <div id="mask-editor" class="mask-editor" hidden>
+                <svg id="mask-editor-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+                <div id="mask-editor-handles" class="mask-editor-handles"></div>
               </div>
             </div>
             
@@ -202,6 +208,8 @@
                   <button id="transform-fit" type="button" disabled>Fit</button>
                   <button id="transform-fill" type="button" disabled>Fill</button>
                   <button id="transform-crop" type="button" disabled>Crop</button>
+                  <button id="transform-mask" type="button" disabled title="Mask clip (Rect / Ellipse)">Mask</button>
+                  <button id="transform-beauty" type="button" disabled title="Offline local Face Beauty">Beauty</button>
                   <button id="transform-reset" type="button" disabled>Reset</button>
                 </div>
               </div>
@@ -303,6 +311,52 @@
             Color
             <input id="text-color" type="color" value="#ffffff" />
           </label>
+        </div>
+
+        <div class="text-field-row">
+          <label>
+            Font
+            <select id="text-font">
+              <option value="">Default</option>
+            </select>
+          </label>
+          <label>
+            Align
+            <select id="text-align">
+              <option value="center">Center</option>
+              <option value="left">Left</option>
+              <option value="right">Right</option>
+            </select>
+          </label>
+          <label>
+            Line space
+            <input id="text-line-spacing" type="number" min="0" max="40" step="1" value="6" />
+          </label>
+        </div>
+
+        <div class="text-field-row">
+          <label>
+            Outline (px)
+            <input id="text-outline-width" type="number" min="0" max="12" step="1" value="0" />
+          </label>
+          <label>
+            Outline color
+            <input id="text-outline-color" type="color" value="#000000" />
+          </label>
+          <div class="text-style-toggles">
+            <label class="dialog-checkbox">
+              <input id="text-bold" type="checkbox" />
+              <span>Bold</span>
+            </label>
+            <label class="dialog-checkbox">
+              <input id="text-italic" type="checkbox" />
+              <span>Italic</span>
+            </label>
+            <label class="dialog-checkbox">
+              <input id="text-shadow" type="checkbox" />
+              <span>Shadow</span>
+            </label>
+          </div>
         </div>
 
         <div class="text-options-row">
@@ -444,6 +498,11 @@
         </div>
         <div class="color-grid">
           <label>
+            Exposure
+            <input id="color-exposure" type="range" min="-100" max="100" value="0" />
+            <span id="color-exposure-value">0</span>
+          </label>
+          <label>
             Brightness
             <input id="color-brightness" type="range" min="-100" max="100" value="0" />
             <span id="color-brightness-value">0</span>
@@ -454,14 +513,39 @@
             <span id="color-contrast-value">100%</span>
           </label>
           <label>
+            Highlights
+            <input id="color-highlights" type="range" min="-100" max="100" value="0" />
+            <span id="color-highlights-value">0</span>
+          </label>
+          <label>
+            Shadows
+            <input id="color-shadows" type="range" min="-100" max="100" value="0" />
+            <span id="color-shadows-value">0</span>
+          </label>
+          <label>
             Saturation
             <input id="color-saturation" type="range" min="0" max="200" value="100" />
             <span id="color-saturation-value">100%</span>
           </label>
           <label>
+            Vibrance
+            <input id="color-vibrance" type="range" min="-100" max="100" value="0" />
+            <span id="color-vibrance-value">0</span>
+          </label>
+          <label>
             Warmth
             <input id="color-warmth" type="range" min="-100" max="100" value="0" />
             <span id="color-warmth-value">0</span>
+          </label>
+          <label>
+            Sharpen
+            <input id="color-sharpen" type="range" min="0" max="100" value="0" />
+            <span id="color-sharpen-value">0</span>
+          </label>
+          <label>
+            Vignette
+            <input id="color-vignette" type="range" min="0" max="100" value="0" />
+            <span id="color-vignette-value">0</span>
           </label>
         </div>
         <div class="dialog-actions">
@@ -476,17 +560,23 @@
       <form id="fx-form" method="dialog">
         <div class="dialog-heading">
           <div>
-            <span class="eyebrow">CLIP FX &amp; VOICE</span>
-            <h2>Speed, Pitch &amp; Fade</h2>
+            <span class="eyebrow">CLIP FX &amp; AUDIO</span>
+            <h2>Speed, Voice, EQ &amp; Fade</h2>
           </div>
           <button id="close-fx-dialog" class="icon-button" type="button">×</button>
         </div>
         <div class="color-grid">
           <label id="fx-speed-row">
             Speed
-            <input id="fx-speed" type="range" min="0.5" max="2" step="0.05" value="1" />
+            <input id="fx-speed" type="range" min="0.1" max="4" step="0.05" value="1" />
             <span id="fx-speed-value">1.00x</span>
           </label>
+          <div id="fx-speed-presets" class="fx-presets">
+            <button type="button" data-speed="0.25">0.25x</button>
+            <button type="button" data-speed="0.5">0.5x</button>
+            <button type="button" data-speed="1">1.0x</button>
+            <button type="button" data-speed="2">2.0x</button>
+          </div>
           <label id="fx-pitch-row">
             Voice Pitch
             <input id="fx-pitch" type="range" min="-12" max="12" step="1" value="0" />
@@ -497,6 +587,34 @@
             <button type="button" data-pitch="-4">Deep −4</button>
             <button type="button" data-pitch="0">Normal 0</button>
             <button type="button" data-pitch="4">High +4</button>
+          </div>
+          <div id="fx-eq-section" class="fx-eq-section">
+            <div class="fx-section-title">Audio EQ</div>
+            <div id="fx-eq-presets" class="fx-presets">
+              <button type="button" data-eq="flat">Flat</button>
+              <button type="button" data-eq="clear-voice">Clear Voice</button>
+              <button type="button" data-eq="podcast">Podcast</button>
+              <button type="button" data-eq="de-hiss">De-hiss</button>
+            </div>
+            <label>
+              Bass
+              <input id="fx-eq-bass" type="range" min="-12" max="12" step="0.5" value="0" />
+              <span id="fx-eq-bass-value">0 dB</span>
+            </label>
+            <label>
+              Mid
+              <input id="fx-eq-mid" type="range" min="-12" max="12" step="0.5" value="0" />
+              <span id="fx-eq-mid-value">0 dB</span>
+            </label>
+            <label>
+              Treble
+              <input id="fx-eq-treble" type="range" min="-12" max="12" step="0.5" value="0" />
+              <span id="fx-eq-treble-value">0 dB</span>
+            </label>
+            <label class="dialog-checkbox">
+              <input id="fx-eq-highpass" type="checkbox" />
+              <span>Cut low rumble (Highpass 80Hz)</span>
+            </label>
           </div>
           <label>
             Fade In
@@ -519,6 +637,114 @@
 
     <script src="./timeline-model.js"></script>
     <script src="./editor-history.js"></script>
+    <dialog id="mask-dialog" class="text-dialog mask-dialog">
+      <form id="mask-form" method="dialog">
+        <div class="dialog-heading">
+          <div>
+            <span class="eyebrow">CLIP MASK</span>
+            <h2>Mask area</h2>
+          </div>
+          <button id="close-mask-dialog" class="icon-button" type="button">×</button>
+        </div>
+        <div class="mask-mode-buttons" id="mask-mode-buttons">
+          <button type="button" data-shape="polygon" class="active">Pen (Titik)</button>
+          <button type="button" data-shape="rect">Kotak</button>
+          <button type="button" data-shape="ellipse">Elips</button>
+        </div>
+        <p id="mask-help-text" class="mask-help-text">
+          Klik langsung di preview untuk memasang titik mask. Geser titik untuk ubah bentuk, klik kanan titik untuk hapus.
+        </p>
+        <div id="mask-point-actions" class="fx-presets">
+          <button id="mask-undo-point" type="button">Undo titik</button>
+          <button id="mask-clear-points" type="button">Hapus titik</button>
+        </div>
+        <div class="mask-top-row">
+          <label class="dialog-checkbox">
+            <input id="mask-enabled" type="checkbox" />
+            <span>Aktifkan mask</span>
+          </label>
+          <label class="dialog-checkbox">
+            <input id="mask-invert" type="checkbox" />
+            <span>Potong dalam (Invert)</span>
+          </label>
+        </div>
+        <div class="color-grid">
+          <label>
+            Feather
+            <input id="mask-feather" type="range" min="0" max="30" step="1" value="0" />
+            <span id="mask-feather-value">0 px</span>
+          </label>
+        </div>
+        <div id="mask-ellipse-controls" class="color-grid" hidden>
+          <label>
+            Center X
+            <input id="mask-x" type="range" min="0" max="100" step="0.5" value="50" />
+            <span id="mask-x-value">50%</span>
+          </label>
+          <label>
+            Center Y
+            <input id="mask-y" type="range" min="0" max="100" step="0.5" value="50" />
+            <span id="mask-y-value">50%</span>
+          </label>
+          <label>
+            Width
+            <input id="mask-width" type="range" min="2" max="100" step="0.5" value="50" />
+            <span id="mask-width-value">50%</span>
+          </label>
+          <label>
+            Height
+            <input id="mask-height" type="range" min="2" max="100" step="0.5" value="50" />
+            <span id="mask-height-value">50%</span>
+          </label>
+        </div>
+        <div class="dialog-actions">
+          <button id="cancel-mask" type="button">Cancel</button>
+          <button id="reset-mask" type="button">Reset</button>
+          <button class="primary-button" type="submit">Apply mask</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="beauty-dialog" class="text-dialog beauty-dialog">
+      <form id="beauty-form" method="dialog">
+        <div class="dialog-heading">
+          <div>
+            <span class="eyebrow">OFFLINE LOCAL</span>
+            <h2>Face Beauty</h2>
+          </div>
+          <button id="close-beauty-dialog" class="icon-button" type="button">×</button>
+        </div>
+        <label class="dialog-checkbox">
+          <input id="beauty-enabled" type="checkbox" />
+          <span>Enable Face Beauty on this clip</span>
+        </label>
+        <div class="color-grid">
+          <label>
+            Slim Jaw / Cheeks
+            <input id="beauty-slim" type="range" min="0" max="100" step="1" value="0" />
+            <span id="beauty-slim-value">0%</span>
+          </label>
+          <label>
+            Brighten Skin
+            <input id="beauty-brighten" type="range" min="0" max="100" step="1" value="0" />
+            <span id="beauty-brighten-value">0%</span>
+          </label>
+          <label>
+            Smooth Skin
+            <input id="beauty-smooth" type="range" min="0" max="100" step="1" value="0" />
+            <span id="beauty-smooth-value">0%</span>
+          </label>
+        </div>
+        <p id="beauty-status">100% offline local face tracking — no cloud upload.</p>
+        <div class="dialog-actions">
+          <button id="cancel-beauty" type="button">Cancel</button>
+          <button id="reset-beauty" type="button">Reset</button>
+          <button class="primary-button" type="submit">Apply beauty</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="./face-beauty.js"></script>
     <script src="./app.js"></script>
   </body>
 </html>

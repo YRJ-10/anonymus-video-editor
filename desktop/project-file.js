@@ -1,10 +1,14 @@
 "use strict";
 
 const {
+  normalizeAudioEq,
   normalizeBlurEffect,
   normalizeBlurKeyframes,
   normalizeColorAdjustment,
+  normalizeFaceBeauty,
+  normalizeMask,
   normalizeTextKeyframes,
+  normalizeTextTypography,
   normalizeTransform,
   normalizeMediaKeyframes,
 } = require("./renderer/timeline-model");
@@ -107,6 +111,7 @@ function normalizeProject(input) {
       normalized.x = Math.min(100, Math.max(0, finite(clip.x, 50)));
       normalized.y = Math.min(100, Math.max(0, finite(clip.y, 50)));
       normalized.bgBox = Boolean(clip.bgBox);
+      Object.assign(normalized, normalizeTextTypography(clip));
       normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
       normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
       normalized.keyframes = normalizeTextKeyframes(
@@ -117,8 +122,9 @@ function normalizeProject(input) {
     } else if (type === "audio") {
       normalized.volume = Math.min(2, Math.max(0, finite(clip.volume, 1)));
       normalized.muted = Boolean(clip.muted);
-      normalized.speed = Math.min(2, Math.max(0.5, finite(clip.speed, 1)));
+      normalized.speed = Math.min(4, Math.max(0.1, finite(clip.speed, 1)));
       normalized.pitch = Math.round(Math.min(12, Math.max(-12, finite(clip.pitch, 0))));
+      if (clip.audioEq) normalized.audioEq = normalizeAudioEq(clip.audioEq);
       normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
       normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
     } else if (type === "blur") {
@@ -138,11 +144,14 @@ function normalizeProject(input) {
         trackId,
       );
       normalized.colorAdjustment = normalizeColorAdjustment(clip.colorAdjustment);
+      if (clip.mask?.enabled) normalized.mask = normalizeMask(clip.mask);
+      if (clip.faceBeauty?.enabled) normalized.faceBeauty = normalizeFaceBeauty(clip.faceBeauty);
       normalized.volume = Math.min(2, Math.max(0, finite(clip.volume, 1)));
       normalized.muted = Boolean(clip.muted);
       normalized.audioDetached = Boolean(clip.audioDetached);
-      normalized.speed = type === "video" ? Math.min(2, Math.max(0.5, finite(clip.speed, 1))) : 1;
+      normalized.speed = type === "video" ? Math.min(4, Math.max(0.1, finite(clip.speed, 1))) : 1;
       normalized.pitch = type === "video" ? Math.round(Math.min(12, Math.max(-12, finite(clip.pitch, 0)))) : 0;
+      if (type === "video" && clip.audioEq) normalized.audioEq = normalizeAudioEq(clip.audioEq);
       normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
       normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
     }

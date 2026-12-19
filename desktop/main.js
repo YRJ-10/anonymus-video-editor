@@ -3,6 +3,9 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const fsPromises = require("node:fs/promises");
+const os = require("node:os");
+const crypto = require("node:crypto");
+const { spawn } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
 const {
   app,
@@ -29,6 +32,8 @@ const {
   serializeProject,
 } = require("./project-file");
 const { exportProject } = require("../src/export-project");
+const { bundledMediaTool } = require("../src/process");
+const { listSystemFonts } = require("../src/fonts");
 const { parseSubtitles } = require("./subtitle-parser");
 
 const smokeTest = process.argv.includes("--smoke-test");
@@ -50,6 +55,7 @@ if (process.platform === "win32") app.setAppUserModelId("com.yrj.anoneditor");
 let mainWindow;
 let projectDirty = false;
 let activeExportController = null;
+let activeBeautySession = null;
 let currentProjectPath = null;
 let pendingProjectPath = extractProjectArg(process.argv);
 
@@ -432,7 +438,7 @@ function defaultExportPath(project) {
   return path.join(directory, "anonymous-video.mp4");
 }
 
-async function exportVideo(_event, projectInput, options = {}) {
+async function pickExportOutput(_event, projectInput) {
   const project = normalizeProject(projectInput);
   const result = await dialog.showSaveDialog(mainWindow, {
     title: "Export anonymous video",
@@ -441,9 +447,148 @@ async function exportVideo(_event, projectInput, options = {}) {
     filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
   });
   if (result.canceled || !result.filePath) return null;
-  const destination = result.filePath.endsWith(".mp4")
+  return result.filePath.endsWith(".mp4")
     ? result.filePath
     : `${result.filePath}.mp4`;
+}
+
+function beautyBeginSession() {
+  beautyCleanupSession();
+  const dir = path.join(
+    os.tmpdir(),
+    `anon-beauty-${process.pid}-${crypto.randomBytes(6).toString("hex")}`,
+  );
+  fs.mkdirSync(dir, { recursive: true });
+  activeBeautySession = { dir, child: null, canceled: false, exitPromise: null };
+  return { ok: true };
+}
+
+function beautySaveImage(_event, clipId, pngBytes) {
+  if (!activeBeautySession || activeBeautySession.canceled) {
+    throw new Error("Beauty session is not active");
+  }
+  const safeId = String(clipId || "clip").replace(/[^a-zA-Z0-9_-]/g, "_");
+  const outPath = path.join(activeBeautySession.dir, `beauty-${safeId}.png`);
+  fs.writeFileSync(outPath, Buffer.from(pngBytes));
+  return outPath;
+}
+
+function beautyStartVideo(_event, clipId, fps) {
+  if (!activeBeautySession || activeBeautySession.canceled) {
+    throw new Error("Beauty session is not active");
+  }
+  const safeId = String(clipId || "clip").replace(/[^a-zA-Z0-9_-]/g, "_");
+  const outPath = path.join(activeBeautySession.dir, `beauty-${safeId}.mp4`);
+  const safeFps = Number(fps) === 60 ? 60 : 30;
+  const child = spawn(
+    bundledMediaTool("ffmpeg"),
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "image2pipe",
+      "-vcodec",
+      "mjpeg",
+      "-framerate",
+      String(safeFps),
+      "-i",
+      "-",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "12",
+      "-pix_fmt",
+      "yuv420p",
+      "-an",
+      outPath,
+    ],
+    { windowsHide: true, stdio: ["pipe", "ignore", "pipe"] },
+  );
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    if (stderr.length < 65536) stderr += chunk.toString("utf8");
+  });
+  const exitPromise = new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (activeBeautySession?.canceled) {
+        const err = new Error("Export canceled by user");
+        err.canceled = true;
+        reject(err);
+      } else if (code === 0) {
+        resolve(outPath);
+      } else {
+        reject(new Error(`Face Beauty encoder failed: ${stderr.trim() || code}`));
+      }
+    });
+  });
+  activeBeautySession.child = child;
+  activeBeautySession.exitPromise = exitPromise;
+  return outPath;
+}
+
+function beautyPushFrame(_event, jpegBytes) {
+  if (!activeBeautySession || activeBeautySession.canceled || !activeBeautySession.child) {
+    return false;
+  }
+  const stdin = activeBeautySession.child.stdin;
+  if (!stdin || stdin.destroyed) return false;
+  const buf = Buffer.from(jpegBytes);
+  if (stdin.write(buf)) return true;
+  return new Promise((resolve) => {
+    stdin.once("drain", () => resolve(true));
+  });
+}
+
+async function beautyEndVideo() {
+  if (!activeBeautySession || !activeBeautySession.child) return null;
+  const child = activeBeautySession.child;
+  const exitPromise = activeBeautySession.exitPromise;
+  activeBeautySession.child = null;
+  activeBeautySession.exitPromise = null;
+  try {
+    child.stdin.end();
+  } catch {
+    // Ignore if already closed.
+  }
+  return await exitPromise;
+}
+
+function beautyCleanupSession() {
+  if (!activeBeautySession) return true;
+  const sessionRef = activeBeautySession;
+  activeBeautySession = null;
+  sessionRef.canceled = true;
+  if (sessionRef.child) {
+    try {
+      sessionRef.child.kill();
+    } catch {
+      // Ignore if already exited.
+    }
+  }
+  try {
+    fs.rmSync(sessionRef.dir, { recursive: true, force: true });
+  } catch {
+    // Ignore cleanup errors.
+  }
+  return true;
+}
+
+async function exportVideo(_event, projectInput, options = {}) {
+  const project = normalizeProject(projectInput);
+  let destination = options.outputPath || null;
+  if (!destination) {
+    destination = await pickExportOutput(_event, project);
+    if (!destination) return null;
+  }
+  const beautyOverrides =
+    options.beautyOverrides && typeof options.beautyOverrides === "object"
+      ? new Map(Object.entries(options.beautyOverrides))
+      : null;
 
   mainWindow.webContents.send("export:progress", {
     progress: 0,
@@ -455,6 +600,7 @@ async function exportVideo(_event, projectInput, options = {}) {
     exported = await exportProject(project, destination, {
       force: true,
       quality: options.quality,
+      beautyOverrides,
       signal: activeExportController.signal,
       onProgress: (progress) => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -483,11 +629,23 @@ async function exportVideo(_event, projectInput, options = {}) {
 }
 
 function cancelExport() {
+  let canceled = false;
+  if (activeBeautySession) {
+    activeBeautySession.canceled = true;
+    if (activeBeautySession.child) {
+      try {
+        activeBeautySession.child.kill();
+      } catch {
+        // Ignore.
+      }
+    }
+    canceled = true;
+  }
   if (activeExportController) {
     activeExportController.abort();
-    return true;
+    canceled = true;
   }
-  return false;
+  return canceled;
 }
 
 function showOutputInFolder(_event, filePath) {
@@ -579,8 +737,27 @@ app.whenReady().then(() => {
   ipcMain.handle("project:new", newProject);
   ipcMain.handle("project:save", saveProject);
   ipcMain.handle("project:open", openProject);
+  ipcMain.handle("fonts:list", () => listSystemFonts().map((f) => f.name));
+  ipcMain.handle("beauty:load-assets", () => {
+    const vendorDir = path.join(__dirname, "vendor", "mediapipe");
+    return {
+      wasmBinary: fs.readFileSync(
+        path.join(vendorDir, "wasm", "vision_wasm_internal.wasm"),
+      ),
+      modelBuffer: fs.readFileSync(
+        path.join(vendorDir, "face_landmarker.task"),
+      ),
+    };
+  });
+  ipcMain.handle("export:pick-output", pickExportOutput);
   ipcMain.handle("export:video", exportVideo);
   ipcMain.handle("export:cancel", cancelExport);
+  ipcMain.handle("beauty:begin-session", beautyBeginSession);
+  ipcMain.handle("beauty:save-image", beautySaveImage);
+  ipcMain.handle("beauty:start-video", beautyStartVideo);
+  ipcMain.handle("beauty:push-frame", beautyPushFrame);
+  ipcMain.handle("beauty:end-video", beautyEndVideo);
+  ipcMain.handle("beauty:cleanup-session", beautyCleanupSession);
   ipcMain.on("project:set-dirty", (_event, dirty) => {
     projectDirty = Boolean(dirty);
   });

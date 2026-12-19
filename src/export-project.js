@@ -10,15 +10,19 @@ const { verifyFile } = require("./verify");
 const { removeMoovMetadataBoxes } = require("./mp4");
 const {
   blurEffectAt,
+  normalizeAudioEq,
   normalizeBlurEffect,
   normalizeBlurKeyframes,
   normalizeColorAdjustment,
+  normalizeMask,
   normalizeTextKeyframes,
+  normalizeTextTypography,
   normalizeTransform,
   textPositionAt,
   mediaTransformAt,
   normalizeMediaKeyframes,
 } = require("../desktop/renderer/timeline-model");
+const { resolveFontFile } = require("./fonts");
 
 const BLUR_TRACKING_SAFETY_PADDING_PX = 8;
 
@@ -48,7 +52,7 @@ function exportQualityPreset(value) {
 }
 
 function clipSpeed(clip) {
-  return Math.min(2, Math.max(0.5, Number(clip.speed) || 1));
+  return Math.min(4, Math.max(0.1, Number(clip.speed) || 1));
 }
 
 function sourceDuration(clip) {
@@ -117,6 +121,19 @@ function buildAudioFilterChain(inputIndex, clip, audioLabel) {
   if (pitch !== 0 || Math.abs(speed - 1) > 0.001) {
     chain.push(`atrim=duration=${filterNumber(timelineLen)}`);
   }
+  const eq = clip.audioEq ? normalizeAudioEq(clip.audioEq) : null;
+  if (eq) {
+    if (eq.highpass) chain.push("highpass=f=80");
+    if (Math.abs(eq.bass) > 0.05) {
+      chain.push(`bass=g=${filterNumber(eq.bass)}:f=100:w=0.6`);
+    }
+    if (Math.abs(eq.mid) > 0.05) {
+      chain.push(`equalizer=f=1000:t=q:w=1.0:g=${filterNumber(eq.mid)}`);
+    }
+    if (Math.abs(eq.treble) > 0.05) {
+      chain.push(`treble=g=${filterNumber(eq.treble)}:f=8000:w=0.6`);
+    }
+  }
   chain.push(`volume=${filterNumber(clipVolume(clip))}`);
   if (fIn > 0.001) chain.push(`afade=t=in:st=0:d=${filterNumber(fIn)}`);
   if (fOut > 0.001) {
@@ -149,6 +166,10 @@ function textFadeAlphaExpression(clip) {
 function colorAdjustmentFilter(clip) {
   const color = normalizeColorAdjustment(clip.colorAdjustment);
   const filters = [];
+  if (Math.abs(color.exposure || 0) > 0.001) {
+    const exp = filterNumber((color.exposure || 0) / 50);
+    filters.push(`exposure=exposure=${exp}`);
+  }
   if (
     Math.abs(color.brightness) > 0.001 ||
     Math.abs(color.contrast - 100) > 0.001 ||
@@ -159,15 +180,103 @@ function colorAdjustmentFilter(clip) {
     const saturation = filterNumber(color.saturation / 100);
     filters.push(`eq=brightness=${brightness}:contrast=${contrast}:saturation=${saturation}`);
   }
-  if (Math.abs(color.warmth) > 0.001) {
-    const warmth = filterNumber(color.warmth / 250);
-    const inverseWarmth = filterNumber(-color.warmth / 250);
+  const warmth = (color.warmth || 0) / 250;
+  const highlights = (color.highlights || 0) / 250;
+  const shadows = (color.shadows || 0) / 250;
+  if (
+    Math.abs(warmth) > 0.001 ||
+    Math.abs(highlights) > 0.001 ||
+    Math.abs(shadows) > 0.001
+  ) {
+    const rs = filterNumber(Math.max(-1, Math.min(1, warmth + shadows)));
+    const gs = filterNumber(Math.max(-1, Math.min(1, shadows)));
+    const bs = filterNumber(Math.max(-1, Math.min(1, -warmth + shadows)));
+    const rm = filterNumber(Math.max(-1, Math.min(1, warmth)));
+    const bm = filterNumber(Math.max(-1, Math.min(1, -warmth)));
+    const rh = filterNumber(Math.max(-1, Math.min(1, warmth + highlights)));
+    const gh = filterNumber(Math.max(-1, Math.min(1, highlights)));
+    const bh = filterNumber(Math.max(-1, Math.min(1, -warmth + highlights)));
     filters.push(
-      `colorbalance=rs=${warmth}:rm=${warmth}:rh=${warmth}:` +
-        `bs=${inverseWarmth}:bm=${inverseWarmth}:bh=${inverseWarmth}`,
+      `colorbalance=rs=${rs}:gs=${gs}:bs=${bs}:rm=${rm}:bm=${bm}:rh=${rh}:gh=${gh}:bh=${bh}`,
     );
   }
+  if (Math.abs(color.vibrance || 0) > 0.001) {
+    const vib = filterNumber((color.vibrance || 0) / 100);
+    filters.push(`vibrance=intensity=${vib}`);
+  }
+  if ((color.sharpen || 0) > 0.001) {
+    const amt = filterNumber(((color.sharpen || 0) / 100) * 2.5);
+    filters.push(`unsharp=5:5:${amt}:5:5:0`);
+  }
+  if ((color.vignette || 0) > 0.001) {
+    const angle = filterNumber((Math.PI / 5) + ((color.vignette || 0) / 100) * (Math.PI / 4));
+    filters.push(`vignette=angle=${angle}`);
+  }
   return filters.join(",");
+}
+
+function pointInPolygon(px, py, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i].x;
+    const yi = pts[i].y;
+    const xj = pts[j].x;
+    const yj = pts[j].y;
+    const intersect =
+      yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function writeMaskPgm(filePath, rawMask, width = 480, height = 270) {
+  const mask = normalizeMask(rawMask);
+  const header = Buffer.from(`P5\n${width} ${height}\n255\n`, "ascii");
+  const pixels = Buffer.allocUnsafe(width * height);
+  const insideVal = mask.invert ? 0 : 255;
+  const outsideVal = mask.invert ? 255 : 0;
+
+  if (mask.shape === "polygon") {
+    if (mask.points.length < 3) {
+      pixels.fill(255);
+      fs.writeFileSync(filePath, Buffer.concat([header, pixels]));
+      return;
+    }
+    const pts = mask.points.map((p) => ({
+      x: (p.x / 100) * width,
+      y: (p.y / 100) * height,
+    }));
+    for (let y = 0; y < height; y += 1) {
+      const py = y + 0.5;
+      const rowOff = y * width;
+      for (let x = 0; x < width; x += 1) {
+        pixels[rowOff + x] = pointInPolygon(x + 0.5, py, pts)
+          ? insideVal
+          : outsideVal;
+      }
+    }
+    fs.writeFileSync(filePath, Buffer.concat([header, pixels]));
+    return;
+  }
+
+  const cx = (mask.x / 100) * width;
+  const cy = (mask.y / 100) * height;
+  const rx = Math.max(1, ((mask.width / 100) * width) / 2);
+  const ry = Math.max(1, ((mask.height / 100) * height) / 2);
+
+  for (let y = 0; y < height; y += 1) {
+    const dy = (y + 0.5 - cy) / ry;
+    const rowOff = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const dx = (x + 0.5 - cx) / rx;
+      const inside =
+        mask.shape === "ellipse"
+          ? dx * dx + dy * dy <= 1
+          : Math.abs(dx) <= 1 && Math.abs(dy) <= 1;
+      pixels[rowOff + x] = inside ? insideVal : outsideVal;
+    }
+  }
+  fs.writeFileSync(filePath, Buffer.concat([header, pixels]));
 }
 
 function escapeFilterPath(filePath) {
@@ -416,7 +525,7 @@ function blurRegionsForClip(canvas, clip) {
   ];
 }
 
-async function buildExportPlan(project, temporaryPaths) {
+async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) {
   const duration = projectDuration(project);
   if (duration <= 0) throw new Error("The timeline is empty");
   const portrait = project.canvas?.orientation === "portrait";
@@ -479,6 +588,7 @@ async function buildExportPlan(project, temporaryPaths) {
   const audioLabels = [];
   const audioCache = new Map();
   let currentVideo = "canvas0";
+  let nextInputIndex = 0;
 
   for (let index = 0; index < visualClips.length; index += 1) {
     const clip = visualClips[index];
@@ -486,7 +596,9 @@ async function buildExportPlan(project, temporaryPaths) {
     if (!asset) throw new Error(`Missing asset for clip: ${clip.assetName}`);
     if (!fs.existsSync(asset.path)) throw new Error(`Media file is missing: ${asset.path}`);
 
-    const inputIndex = index;
+    const beautyFile = beautyOverrides?.get(clip.id) || null;
+    const videoInputIndex = nextInputIndex;
+    nextInputIndex += 1;
     const srcLen = sourceDuration(clip);
     const clipLength = clipDuration(clip);
     const speed = asset.type === "video" ? clipSpeed(clip) : 1;
@@ -499,8 +611,10 @@ async function buildExportPlan(project, temporaryPaths) {
         "-t",
         filterNumber(clipLength),
         "-i",
-        asset.path,
+        beautyFile || asset.path,
       );
+    } else if (beautyFile) {
+      inputArgs.push("-t", filterNumber(srcLen), "-i", beautyFile);
     } else {
       inputArgs.push(
         "-ss",
@@ -509,6 +623,25 @@ async function buildExportPlan(project, temporaryPaths) {
         filterNumber(srcLen),
         "-i",
         asset.path,
+      );
+    }
+
+    const mask = clip.mask?.enabled ? normalizeMask(clip.mask) : null;
+    let maskInputIndex = -1;
+    if (mask) {
+      const maskFile = path.join(temporaryPaths.supportDirectory, `mask-${index}.pgm`);
+      writeMaskPgm(maskFile, mask, 480, 270);
+      maskInputIndex = nextInputIndex;
+      nextInputIndex += 1;
+      inputArgs.push(
+        "-loop",
+        "1",
+        "-framerate",
+        String(fps),
+        "-t",
+        filterNumber(clipLength),
+        "-i",
+        maskFile,
       );
     }
 
@@ -637,25 +770,47 @@ async function buildExportPlan(project, temporaryPaths) {
       ];
       if (crop) srcFilters.push(crop);
       if (colorFilter) srcFilters.push(colorFilter);
-      srcFilters.push(
-        "format=rgba",
-        "setsar=1",
+      srcFilters.push("format=rgba", "setsar=1");
+
+      let workingLabel = `preAnim${index}`;
+      filters.push(`[${videoInputIndex}:v:0]${srcFilters.join(",")}[${workingLabel}]`);
+      if (mask) {
+        const maskRef = `maskRef${index}`;
+        const maskScaled = `maskScaled${index}`;
+        const maskedLabel = `maskedAnim${index}`;
+        const featherFilter =
+          mask.feather > 0
+            ? `,boxblur=luma_radius=${mask.feather}:luma_power=1`
+            : "";
+        filters.push(
+          `[${maskInputIndex}:v:0][${workingLabel}]scale2ref=flags=bilinear[${maskScaled}Raw][${maskRef}]`,
+        );
+        filters.push(
+          `[${maskScaled}Raw]format=gray${featherFilter}[${maskScaled}]`,
+        );
+        filters.push(
+          `[${maskRef}][${maskScaled}]alphamerge[${maskedLabel}]`,
+        );
+        workingLabel = maskedLabel;
+      }
+
+      const animPostFilters = [
         padToFrame,
         perspectiveFilter,
         `crop=${canvas.width}:${canvas.height}:1:1`,
-      );
+      ];
       if (fIn > 0.001) {
-        srcFilters.push(`fade=t=in:st=0:d=${filterNumber(fIn)}:alpha=1`);
+        animPostFilters.push(`fade=t=in:st=0:d=${filterNumber(fIn)}:alpha=1`);
       }
       if (fOut > 0.001) {
-        srcFilters.push(
+        animPostFilters.push(
           `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
         );
       }
       if (Number(clip.start) > 0.0001) {
-        srcFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
+        animPostFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
       }
-      filters.push(`[${inputIndex}:v:0]${srcFilters.join(",")}[${layer}]`);
+      filters.push(`[${workingLabel}]${animPostFilters.join(",")}[${layer}]`);
       filters.push(
         `[${currentVideo}][${layer}]overlay=x=0:y=0:` +
           `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
@@ -674,7 +829,7 @@ async function buildExportPlan(project, temporaryPaths) {
             "force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic";
       const xExpression = textPositionExpression(xPoints, "x");
       const yExpression = textPositionExpression(yPoints, "y");
-      const needsLocalTime = hasSpeed || hasFade;
+      const needsLocalTime = hasSpeed || hasFade || Boolean(mask);
 
       const layerFilters = [
         `trim=duration=${filterNumber(asset.type === "image" ? clipLength : srcLen)}`,
@@ -692,19 +847,56 @@ async function buildExportPlan(project, temporaryPaths) {
       if (crop) layerFilters.push(crop);
       if (colorFilter) layerFilters.push(colorFilter);
       layerFilters.push("setsar=1");
-      if (asset.type === "image" || hasFade) layerFilters.push("format=rgba");
-      if (fIn > 0.001) {
-        layerFilters.push(`fade=t=in:st=0:d=${filterNumber(fIn)}:alpha=1`);
-      }
-      if (fOut > 0.001) {
-        layerFilters.push(
-          `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
+      if (asset.type === "image" || hasFade || mask) layerFilters.push("format=rgba");
+
+      if (mask) {
+        const preMask = `preMask${index}`;
+        const maskRef = `maskRef${index}`;
+        const maskScaled = `maskScaled${index}`;
+        const maskedLabel = `maskedStatic${index}`;
+        const featherFilter =
+          mask.feather > 0
+            ? `,boxblur=luma_radius=${mask.feather}:luma_power=1`
+            : "";
+        filters.push(`[${videoInputIndex}:v:0]${layerFilters.join(",")}[${preMask}]`);
+        filters.push(
+          `[${maskInputIndex}:v:0][${preMask}]scale2ref=flags=bilinear[${maskScaled}Raw][${maskRef}]`,
         );
+        filters.push(
+          `[${maskScaled}Raw]format=gray${featherFilter}[${maskScaled}]`,
+        );
+        filters.push(`[${maskRef}][${maskScaled}]alphamerge[${maskedLabel}]`);
+        const postMask = [];
+        if (fIn > 0.001) {
+          postMask.push(`fade=t=in:st=0:d=${filterNumber(fIn)}:alpha=1`);
+        }
+        if (fOut > 0.001) {
+          postMask.push(
+            `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
+          );
+        }
+        if (Number(clip.start) > 0.0001) {
+          postMask.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
+        }
+        if (postMask.length > 0) {
+          filters.push(`[${maskedLabel}]${postMask.join(",")}[${layer}]`);
+        } else {
+          filters.push(`[${maskedLabel}]null[${layer}]`);
+        }
+      } else {
+        if (fIn > 0.001) {
+          layerFilters.push(`fade=t=in:st=0:d=${filterNumber(fIn)}:alpha=1`);
+        }
+        if (fOut > 0.001) {
+          layerFilters.push(
+            `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
+          );
+        }
+        if (needsLocalTime && Number(clip.start) > 0.0001) {
+          layerFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
+        }
+        filters.push(`[${videoInputIndex}:v:0]${layerFilters.join(",")}[${layer}]`);
       }
-      if (needsLocalTime && Number(clip.start) > 0.0001) {
-        layerFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
-      }
-      filters.push(`[${inputIndex}:v:0]${layerFilters.join(",")}[${layer}]`);
       filters.push(
         `[${currentVideo}][${layer}]overlay=` +
           `x='round(W*(${xExpression})-w/2+${xOffset})':` +
@@ -720,8 +912,21 @@ async function buildExportPlan(project, temporaryPaths) {
       !clip.audioDetached &&
       (await hasAudioStream(asset.path, audioCache))
     ) {
+      let audioInputIndex = videoInputIndex;
+      if (beautyFile) {
+        audioInputIndex = nextInputIndex;
+        nextInputIndex += 1;
+        inputArgs.push(
+          "-ss",
+          filterNumber(clip.sourceIn),
+          "-t",
+          filterNumber(srcLen),
+          "-i",
+          asset.path,
+        );
+      }
       const audioLabel = `audio${index}`;
-      filters.push(buildAudioFilterChain(inputIndex, clip, audioLabel));
+      filters.push(buildAudioFilterChain(audioInputIndex, clip, audioLabel));
       audioLabels.push(audioLabel);
     }
   }
@@ -736,7 +941,8 @@ async function buildExportPlan(project, temporaryPaths) {
     }
 
     const srcLen = sourceDuration(clip);
-    const inputIndex = visualClips.length + index;
+    const inputIndex = nextInputIndex;
+    nextInputIndex += 1;
     inputArgs.push(
       "-ss",
       filterNumber(clip.sourceIn),
@@ -787,14 +993,27 @@ async function buildExportPlan(project, temporaryPaths) {
     const color = /^#[0-9a-f]{6}$/i.test(clip.color)
       ? `0x${clip.color.slice(1)}`
       : "0xFFFFFF";
+    const typo = normalizeTextTypography(clip);
+    const clipFont =
+      resolveFontFile(typo.fontFamily, typo.fontWeight, typo.fontStyle, fontFile) ||
+      fontFile;
     const boxPart = clip.bgBox ? ":box=1:boxcolor=0x000000@0.6:boxborderw=10" : "";
+    const borderPart =
+      typo.outlineWidth > 0
+        ? `:borderw=${typo.outlineWidth}:bordercolor=0x${typo.outlineColor.slice(1)}`
+        : "";
+    const shadowPart = typo.shadow
+      ? ":shadowx=2:shadowy=2:shadowcolor=0x000000@0.75"
+      : "";
+    const alignPart = typo.align !== "center" ? `:text_align=${typo.align}` : ":text_align=center";
+    const spacingPart = `:line_spacing=${typo.lineSpacing}`;
     const alphaExpr = textFadeAlphaExpression(clip);
     const alphaPart = alphaExpr ? `:alpha='${alphaExpr}'` : "";
     filters.push(
-      `[${currentVideo}]drawtext=fontfile='${escapeFilterPath(fontFile)}':` +
+      `[${currentVideo}]drawtext=fontfile='${escapeFilterPath(clipFont)}':` +
         `textfile='${escapeFilterPath(textFile)}':reload=0:expansion=none:` +
         `fontsize=${Math.round(Number(clip.fontSize) || 48)}:fontcolor=${color}` +
-        `${boxPart}${alphaPart}:` +
+        `${boxPart}${borderPart}${shadowPart}${alignPart}${spacingPart}${alphaPart}:` +
         `x=(w-text_w)*(${x}):y=(h-text_h)*(${y}):` +
         `enable='between(t,${filterNumber(clip.start)},${filterNumber(clipEnd(clip))})'` +
         `[${nextVideo}]`,
@@ -921,7 +1140,7 @@ async function exportProject(project, outputPath, options = {}) {
     if (/Insufficient free disk space/.test(error.message)) throw error;
   }
   const temporaryPaths = makeTemporaryPaths(output);
-  const plan = await buildExportPlan(project, temporaryPaths);
+  const plan = await buildExportPlan(project, temporaryPaths, options.beautyOverrides || null);
   const quality = exportQualityPreset(options.quality);
   
   const filterScriptPath = path.join(temporaryPaths.supportDirectory, "filter_complex.txt");
