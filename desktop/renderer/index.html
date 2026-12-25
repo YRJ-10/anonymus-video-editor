@@ -140,9 +140,22 @@
                 <svg id="mask-editor-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
                 <div id="mask-editor-handles" class="mask-editor-handles"></div>
               </div>
+              <div id="crop-editor" class="crop-editor" hidden>
+                <div id="crop-editor-box" class="crop-editor-box">
+                  <span class="crop-edge top" data-crop-handle="n"></span>
+                  <span class="crop-edge bottom" data-crop-handle="s"></span>
+                  <span class="crop-edge left" data-crop-handle="w"></span>
+                  <span class="crop-edge right" data-crop-handle="e"></span>
+                  <span class="crop-corner nw" data-crop-handle="nw"></span>
+                  <span class="crop-corner ne" data-crop-handle="ne"></span>
+                  <span class="crop-corner sw" data-crop-handle="sw"></span>
+                  <span class="crop-corner se" data-crop-handle="se"></span>
+                </div>
+              </div>
             </div>
             
             <div id="fullscreen-controls" class="fullscreen-controls" hidden>
+              <button id="fullscreen-play" class="fullscreen-play-button" type="button" title="Play / Pause (Space)" aria-label="Play or pause">▶</button>
               <span id="fullscreen-time">00:00.00</span>
               <input type="range" id="fullscreen-progress" min="0" max="1" step="0.001" value="0">
               <span id="fullscreen-duration">00:00.00</span>

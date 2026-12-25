@@ -489,7 +489,7 @@ function beautyStartVideo(_event, params) {
   if (!activeBeautySession || activeBeautySession.canceled) {
     throw new Error("Beauty session is not active");
   }
-  const { clipId, assetPath, sourceIn, srcLen, fps, maxWidth, maxHeight, srcWidth, srcHeight } =
+  const { clipId, assetPath, sourceIn, srcLen, fps, maxWidth, maxHeight, srcWidth, srcHeight, useHwDecode } =
     params || {};
   const safeId = String(clipId || "clip").replace(/[^a-zA-Z0-9_-]/g, "_");
   const outPath = path.join(activeBeautySession.dir, `beauty-${safeId}.mkv`);
@@ -513,6 +513,7 @@ function beautyStartVideo(_event, params) {
       "-hide_banner",
       "-loglevel",
       "error",
+      ...(useHwDecode ? ["-hwaccel", "auto"] : []),
       "-ss",
       String(Math.max(0, Number(sourceIn) || 0)),
       "-t",

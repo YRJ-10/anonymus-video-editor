@@ -21,8 +21,10 @@ const STRONG_STANDALONE_METADATA_KEYS = new Set([
 const FORBIDDEN_RAW_PATTERNS = Object.freeze([
   { label: "source-secret marker", pattern: /SOURCE_SECRET/i },
   { label: "trace marker", pattern: /TRACE_ME/i },
-  { label: "FFmpeg signature", pattern: /\bFFmpeg\b/i },
-  { label: "Lavf muxer signature", pattern: /\bLavf\d/i },
+  { label: "FFmpeg signature", pattern: /\bFFmpeg\b/i, containerOnly: true },
+  { label: "FFmpeg signature", pattern: /\b(?:FFmpeg|ffmpeg|FFMPEG)\b/ },
+  { label: "Lavf muxer signature", pattern: /\bLavf\d/i, containerOnly: true },
+  { label: "Lavf muxer signature", pattern: /\bLavf\d{2}\.\d/ },
   { label: "x264 encoder signature", pattern: /\bx264\b/i, containerOnly: true },
   {
     label: "x264 encoder signature",
@@ -30,12 +32,14 @@ const FORBIDDEN_RAW_PATTERNS = Object.freeze([
   },
   {
     label: "QuickTime metadata namespace",
-    pattern: /\b(?:com\.apple\.quicktime|QuickTime|iTunes|iTun[A-Z0-9_]{3,})\b/i,
+    pattern: /\b(?:com\.apple\.quicktime|QuickTime|iTunes|iTun[A-Za-z0-9_]{3,})\b/,
   },
   { label: "Windows user path", pattern: /[A-Za-z]:\\(?:Users|Documents and Settings)\\/i },
-  { label: "Unix user path", pattern: /\/(?:home|Users)\/[^/\s]+/i },
+  { label: "Unix user path", pattern: /\/(?:home|Users)\/[^/\s]+/i, containerOnly: true },
+  { label: "Unix user path", pattern: /\/(?:home|Users)\/[A-Za-z0-9._-]{3,}\// },
   { label: "URL", pattern: /\b(?:https?:\/\/[A-Z0-9.-]{3,}|www\.[A-Z0-9-]{2,}\.[A-Z]{2,})\b/i },
-  { label: "email address", pattern: /\b[A-Z0-9._%+-]{3,}@[A-Z0-9.-]{3,}\.[A-Z]{3,}\b/i },
+  { label: "email address", pattern: /\b[A-Z0-9._%+-]{3,}@[A-Z0-9.-]{3,}\.[A-Z]{3,}\b/i, containerOnly: true },
+  { label: "email address", pattern: /\b[A-Za-z0-9._%+-]{4,}@[A-Za-z0-9-]{3,}\.[A-Za-z]{2,6}\b/ },
 ]);
 
 const FORBIDDEN_RAW_BOX_TYPES = Object.freeze(["uuid", "udta", "meta", "ilst", "keys"]);
@@ -112,7 +116,16 @@ function normalizeMetadataKey(key) {
   return String(key || "").toLowerCase();
 }
 
-function hasMetadataKeyContext(text, match) {
+function hasCanonicalKeyCasing(rawKey) {
+  return (
+    rawKey === rawKey.toLowerCase() ||
+    rawKey === rawKey.toUpperCase() ||
+    (rawKey[0] === rawKey[0].toUpperCase() &&
+      rawKey.slice(1) === rawKey.slice(1).toLowerCase())
+  );
+}
+
+function hasMetadataKeyContext(text, match, inMdat = false) {
   const rawKey = match[0];
   const key = normalizeMetadataKey(rawKey);
   if (STRONG_STANDALONE_METADATA_KEYS.has(key)) return true;
@@ -122,16 +135,22 @@ function hasMetadataKeyContext(text, match) {
   while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
   const separator = text[cursor] || "";
   if (separator !== ":" && separator !== "=") return false;
-  // Require at least 2 printable non-space value characters after ':' or '='
-  // so 4-byte random compressed noise like "gps=" inside mdat does not false-positive.
   const rest = text.slice(cursor + 1).trim();
+  if (inMdat) {
+    // Inside compressed video/audio payload (mdat), random entropy bytes can spell
+    // mixed-case 3-letter noise like "GpS=Ta" once every ~200 MB. Require realistic
+    // metadata casing and a structured value (>= 5 clean characters) inside mdat.
+    if (!hasCanonicalKeyCasing(rawKey)) return false;
+    return /^[A-Za-z0-9.,_:/+ -]{5,}/.test(rest);
+  }
+  // Outside mdat (MP4 headers/boxes/non-MP4): strict check (>= 2 value chars).
   return rest.length >= 2;
 }
 
-function findForbiddenMetadataKey(text) {
+function findForbiddenMetadataKey(text, inMdat = false) {
   FORBIDDEN_METADATA_KEY_PATTERN.lastIndex = 0;
   for (const match of text.matchAll(FORBIDDEN_METADATA_KEY_PATTERN)) {
-    if (hasMetadataKeyContext(text, match)) return match[0];
+    if (hasMetadataKeyContext(text, match, inMdat)) return match[0];
   }
   return null;
 }
@@ -175,25 +194,32 @@ function isInsideMdat(fileOffset, mdatRange) {
 }
 
 function inspectRunText(encoding, fileOffset, text, state) {
-  const inMdat = isInsideMdat(fileOffset, state.mdatRange);
+  const stride = encoding === "UTF-16LE" ? 2 : 1;
   for (let index = 0; index < FORBIDDEN_RAW_PATTERNS.length; index += 1) {
     if (state.patternHits[index] >= MAX_ISSUES_PER_PATTERN) continue;
     const { label, pattern, containerOnly } = FORBIDDEN_RAW_PATTERNS[index];
-    if (containerOnly && inMdat) continue;
-    if (!pattern.test(text)) continue;
+    const match = pattern.exec(text);
+    if (!match) continue;
+    const matchOffset = fileOffset + match.index * stride;
+    if (containerOnly && isInsideMdat(matchOffset, state.mdatRange)) continue;
     state.issues.push(
-      `raw ${encoding} text contains forbidden ${label} at byte ${fileOffset}: ${JSON.stringify(clipped(text))}`,
+      `raw ${encoding} text contains forbidden ${label} at byte ${matchOffset}: ${JSON.stringify(clipped(text))}`,
     );
     state.patternHits[index] += 1;
   }
 
   if (state.metadataHits < MAX_ISSUES_PER_PATTERN) {
-    const key = findForbiddenMetadataKey(text);
-    if (key) {
-      state.issues.push(
-        `raw ${encoding} text contains forbidden metadata key ${JSON.stringify(key)} at byte ${fileOffset}: ${JSON.stringify(clipped(text))}`,
-      );
-      state.metadataHits += 1;
+    FORBIDDEN_METADATA_KEY_PATTERN.lastIndex = 0;
+    for (const match of text.matchAll(FORBIDDEN_METADATA_KEY_PATTERN)) {
+      const matchOffset = fileOffset + match.index * stride;
+      const matchInMdat = isInsideMdat(matchOffset, state.mdatRange);
+      if (hasMetadataKeyContext(text, match, matchInMdat)) {
+        state.issues.push(
+          `raw ${encoding} text contains forbidden metadata key ${JSON.stringify(match[0])} at byte ${matchOffset}: ${JSON.stringify(clipped(text))}`,
+        );
+        state.metadataHits += 1;
+        break;
+      }
     }
   }
 }

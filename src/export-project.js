@@ -161,7 +161,7 @@ function buildVideoEncoderArgs(quality, level, gpu) {
       "-c:v",
       "h264_amf",
       "-quality",
-      "quality",
+      "balanced",
       "-rc",
       "cqp",
       "-qp_i",
@@ -676,7 +676,12 @@ function blurRegionsForClip(canvas, clip) {
   ];
 }
 
-async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) {
+async function buildExportPlan(
+  project,
+  temporaryPaths,
+  beautyOverrides = null,
+  useHwDecode = false,
+) {
   const duration = projectDuration(project);
   if (duration <= 0) throw new Error("The timeline is empty");
   const portrait = project.canvas?.orientation === "portrait";
@@ -730,11 +735,40 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
     throw new Error("No supported system font was found for text rendering");
   }
 
+  // Decide whether full-chroma RGB canvas is required (for alpha masks, animated
+  // perspective keyframes, fades, or images). Pure opaque static video edits stay
+  // in native BT.709 YUV420p for 0-error color AND much lower CPU overhead.
+  const needsRgbCanvas = visualClips.some((clip) => {
+    const asset = assetByPath.get(clip.assetPath);
+    if (!asset) return false;
+    if (asset.type === "image") return true;
+    if (clip.mask?.enabled) return true;
+    if ((Number(clip.fadeIn) || 0) > 0.001 || (Number(clip.fadeOut) || 0) > 0.001) {
+      return true;
+    }
+    const pts = mediaTransformPointsForClip(clip);
+    if (pts.length > 1) {
+      const t0 = pts[0].transform;
+      const animated = pts.some(
+        (p) =>
+          Math.abs(p.transform.scale - t0.scale) >= 0.0001 ||
+          Math.abs(p.transform.x - t0.x) >= 0.0001 ||
+          Math.abs(p.transform.y - t0.y) >= 0.0001,
+      );
+      if (animated) return true;
+    }
+    return false;
+  });
+
   fs.mkdirSync(temporaryPaths.supportDirectory, { recursive: true });
   const inputArgs = [];
+  const canvasPixelPipeline = needsRgbCanvas
+    ? "format=rgb24"
+    : "format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
+  const overlayFormat = needsRgbCanvas ? "rgb" : "yuv420";
   const filters = [
     `color=c=black:s=${canvas.width}x${canvas.height}:r=${fps}:` +
-      `d=${filterNumber(duration)},format=rgb24[canvas0]`,
+      `d=${filterNumber(duration)},${canvasPixelPipeline}[canvas0]`,
   ];
   const audioLabels = [];
   const audioCache = new Map();
@@ -767,6 +801,9 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
     } else if (beautyFile) {
       inputArgs.push("-t", filterNumber(srcLen), "-i", beautyFile);
     } else {
+      if (useHwDecode) {
+        inputArgs.push("-hwaccel", "auto");
+      }
       inputArgs.push(
         "-ss",
         filterNumber(clip.sourceIn),
@@ -971,7 +1008,9 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
     } else {
       const targetWidth = Math.max(2, Math.trunc((canvas.width * firstScale) / 2) * 2);
       const targetHeight = Math.max(2, Math.trunc((canvas.height * firstScale) / 2) * 2);
-      const scaleFlags = "in_color_matrix=auto:flags=lanczos+accurate_rnd+full_chroma_int";
+      const scaleFlags = needsRgbCanvas
+        ? "in_color_matrix=auto:flags=lanczos+accurate_rnd+full_chroma_int"
+        : "in_color_matrix=auto:out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd";
       const scaleAndFrame =
         transform.fitMode === "fill"
           ? `scale=w=${targetWidth}:h=${targetHeight}:` +
@@ -1001,7 +1040,13 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
       if (colorFilter) layerFilters.push(colorFilter);
       layerFilters.push("setsar=1");
       if (asset.type === "image" || hasFade || mask) layerFilters.push("format=rgba");
-      else layerFilters.push("format=rgb24");
+      else if (needsRgbCanvas) layerFilters.push("format=rgb24");
+      else {
+        layerFilters.push(
+          "format=yuv420p",
+          "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        );
+      }
 
       if (mask) {
         const preMask = `preMask${index}`;
@@ -1054,7 +1099,7 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
       filters.push(
         `[${currentVideo}][${layer}]overlay=` +
           `x='round(W*(${xExpression})-w/2+${xOffset})':` +
-          `y='round(H*(${yExpression})-h/2+${yOffset})':format=rgb:` +
+          `y='round(H*(${yExpression})-h/2+${yOffset})':format=${overlayFormat}:` +
           `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
           `${filterNumber(clipEnd(clip))})'[${nextVideo}]`,
       );
@@ -1129,7 +1174,7 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
           `chroma_radius=${region.strength}:chroma_power=1:enable='${activeWindow}'[${blurredLabel}]`,
       );
       filters.push(
-        `[${baseLabel}][${blurredLabel}]overlay=x='${region.x}':y='${region.y}':format=rgb:` +
+        `[${baseLabel}][${blurredLabel}]overlay=x='${region.x}':y='${region.y}':format=${overlayFormat}:` +
           `eof_action=pass:shortest=0:enable='${activeWindow}'[${nextVideo}]`,
       );
       currentVideo = nextVideo;
@@ -1175,12 +1220,20 @@ async function buildExportPlan(project, temporaryPaths, beautyOverrides = null) 
     currentVideo = nextVideo;
   }
 
-  filters.push(
-    `[${currentVideo}]trim=duration=${filterNumber(duration)},fps=${fps},` +
-      "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int," +
-      "format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:" +
-      "colorspace=bt709[vout]",
-  );
+  if (needsRgbCanvas) {
+    filters.push(
+      `[${currentVideo}]trim=duration=${filterNumber(duration)},fps=${fps},` +
+        "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int," +
+        "format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:" +
+        "colorspace=bt709[vout]",
+    );
+  } else {
+    filters.push(
+      `[${currentVideo}]trim=duration=${filterNumber(duration)},fps=${fps},` +
+        "format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:" +
+        "colorspace=bt709[vout]",
+    );
+  }
 
   if (audioLabels.length > 0) {
     filters.push(
@@ -1295,13 +1348,18 @@ async function exportProject(project, outputPath, options = {}) {
     if (/Insufficient free disk space/.test(error.message)) throw error;
   }
   const temporaryPaths = makeTemporaryPaths(output);
-  const plan = await buildExportPlan(project, temporaryPaths, options.beautyOverrides || null);
-  const quality = exportQualityPreset(options.quality);
   const useGpu = options.renderMode === "gpu";
   const gpuEncoder = useGpu ? detectGpuEncoder() : null;
   if (useGpu && !gpuEncoder) {
     throw new Error("No supported hardware GPU encoder (NVIDIA, AMD, or Intel) was detected on this PC.");
   }
+  const plan = await buildExportPlan(
+    project,
+    temporaryPaths,
+    options.beautyOverrides || null,
+    Boolean(gpuEncoder),
+  );
+  const quality = exportQualityPreset(options.quality);
   const h264Level =
     plan.canvas.resolution === 1440
       ? plan.fps === 60

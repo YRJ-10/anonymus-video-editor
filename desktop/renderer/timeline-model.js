@@ -121,7 +121,7 @@
       x: roundTime(clampNumber(transform?.x ?? 50, 0, 100)),
       y: roundTime(clampNumber(transform?.y ?? 50, 0, 100)),
       scale: roundTime(
-        clampNumber(transform?.scale ?? (trackId === "v1" ? 1 : 0.5), 0.05, 4),
+        clampNumber(transform?.scale ?? (trackId === "v1" ? 1 : 0.5), 0.05, 10),
       ),
       fitMode: ["fit", "fill"].includes(transform?.fitMode)
         ? transform.fitMode
