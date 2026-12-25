@@ -20,6 +20,7 @@ const elements = {
   exportVideo: document.querySelector("#export-video"),
   projectName: document.querySelector("#project-name"),
   appStatus: document.querySelector("#app-status"),
+  contextMenu: document.querySelector("#context-menu"),
   exportDialog: document.querySelector("#export-dialog"),
   exportTitle: document.querySelector("#export-title"),
   exportProgress: document.querySelector("#export-progress"),
@@ -6500,6 +6501,296 @@ elements.timelineScroll.addEventListener("drop", (event) => {
   );
 });
 
+function closeContextMenu() {
+  if (!elements.contextMenu.hidden) {
+    elements.contextMenu.hidden = true;
+    elements.contextMenu.replaceChildren();
+  }
+}
+
+function showContextMenu(clientX, clientY, items) {
+  const cleaned = [];
+  for (const item of items) {
+    if (!item) continue;
+    if (item.type === "separator") {
+      if (cleaned.length > 0 && cleaned[cleaned.length - 1].type !== "separator") {
+        cleaned.push(item);
+      }
+      continue;
+    }
+    cleaned.push(item);
+  }
+  while (cleaned.length > 0 && cleaned[cleaned.length - 1].type === "separator") {
+    cleaned.pop();
+  }
+  if (cleaned.length === 0) return;
+
+  elements.contextMenu.replaceChildren();
+  for (const item of cleaned) {
+    if (item.type === "separator") {
+      const hr = document.createElement("hr");
+      hr.className = "context-menu-sep";
+      elements.contextMenu.append(hr);
+      continue;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `context-menu-item${item.danger ? " danger" : ""}`;
+    btn.disabled = Boolean(item.disabled);
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = item.label;
+    btn.append(labelSpan);
+    if (item.shortcut) {
+      const kbd = document.createElement("kbd");
+      kbd.textContent = item.shortcut;
+      btn.append(kbd);
+    }
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeContextMenu();
+      item.action?.();
+    });
+    elements.contextMenu.append(btn);
+  }
+
+  elements.contextMenu.hidden = false;
+  elements.contextMenu.style.left = "0px";
+  elements.contextMenu.style.top = "0px";
+  const rect = elements.contextMenu.getBoundingClientRect();
+  const pad = 8;
+  const x =
+    clientX + rect.width + pad > window.innerWidth
+      ? Math.max(pad, clientX - rect.width)
+      : Math.max(pad, clientX);
+  const y =
+    clientY + rect.height + pad > window.innerHeight
+      ? Math.max(pad, window.innerHeight - rect.height - pad)
+      : Math.max(pad, clientY);
+  elements.contextMenu.style.left = `${x}px`;
+  elements.contextMenu.style.top = `${y}px`;
+}
+
+function ensurePlayheadOnClip(clip) {
+  if (!clip) return;
+  if (
+    state.playhead < clip.start ||
+    state.playhead >= Timeline.clipEnd(clip)
+  ) {
+    seekTimelineTo(clip.start);
+  }
+}
+
+function openTimelineClipContextMenu(event, clipId) {
+  const clip = state.clips.find((c) => c.id === clipId);
+  if (!clip) return;
+  if (!isClipSelected(clip.id)) {
+    setSingleSelectedClip(clip.id);
+    state.activeTrackId = clip.trackId;
+    state.timelinePreview = true;
+    renderTimeline();
+    renderComposition();
+  }
+
+  const sel = selectedClipsList();
+  const multi = sel.length > 1;
+  const mediaList = selectedMediaClips();
+  const audioList = audioEditableClips();
+  const allMuted = audioList.length > 0 && audioList.every((c) => Boolean(c.muted));
+  const canSlice =
+    !multi &&
+    state.playhead > clip.start + Timeline.MIN_CLIP_DURATION &&
+    state.playhead < Timeline.clipEnd(clip) - Timeline.MIN_CLIP_DURATION;
+
+  const items = [
+    !multi
+      ? {
+          label: "Slice di Playhead",
+          shortcut: "S",
+          disabled: !canSlice,
+          action: splitAtPlayhead,
+        }
+      : null,
+    {
+      label: multi ? `Copy (${sel.length} clips)` : "Copy",
+      shortcut: "Ctrl+C",
+      action: copySelectedClip,
+    },
+    {
+      label: "Paste di Playhead",
+      shortcut: "Ctrl+V",
+      disabled: !state.clipboard,
+      action: pasteClipboardClip,
+    },
+    multi
+      ? {
+          label: `Join jadi Compound (${sel.length} clips)`,
+          shortcut: "Ctrl+G",
+          action: joinSelectedIntoCompound,
+        }
+      : null,
+    clip.type === "compound" && !multi
+      ? {
+          label: "Buka Isi Compound",
+          shortcut: "2x Klik",
+          action: () => enterCompoundClip(clip.id),
+        }
+      : null,
+    sel.some((c) => c.type === "compound")
+      ? {
+          label: "Unpack Compound",
+          shortcut: "Ctrl+Shift+G",
+          action: unpackSelectedCompound,
+        }
+      : null,
+    { type: "separator" },
+  ];
+
+  if (audioList.length > 0) {
+    items.push({
+      label:
+        audioList.length > 1
+          ? allMuted
+            ? `Unmute (${audioList.length} clips)`
+            : `Mute (${audioList.length} clips)`
+          : allMuted
+            ? "Unmute Audio"
+            : "Mute Audio",
+      action: () => setSelectedAudio({ muted: !allMuted }),
+    });
+    if (!multi && clip.type === "video") {
+      items.push({
+        label: "Detach Audio",
+        action: detachSelectedAudio,
+      });
+    }
+  }
+
+  if (selectedFxClips().length > 0) {
+    items.push({
+      label: multi
+        ? `FX — Speed / Pitch / EQ (${selectedFxClips().length})`
+        : "FX — Speed / Pitch / EQ / Fade",
+      action: openFxDialog,
+    });
+  }
+
+  if (mediaList.length > 0) {
+    items.push(
+      {
+        label: multi ? `Transisi (${mediaList.length})` : "Transisi",
+        action: openTransitionDialog,
+      },
+      {
+        label: multi ? `Color Adjustment (${mediaList.length})` : "Color Adjustment",
+        action: openColorDialog,
+      },
+      {
+        label: multi ? `Face Beauty (${mediaList.length})` : "Face Beauty",
+        action: openBeautyDialog,
+      },
+    );
+    if (!multi) {
+      items.push(
+        {
+          label: "Crop di Preview",
+          action: () => {
+            ensurePlayheadOnClip(clip);
+            openCropDialog();
+          },
+        },
+        {
+          label: "Mask di Preview",
+          action: () => {
+            ensurePlayheadOnClip(clip);
+            openMaskDialog();
+          },
+        },
+      );
+    }
+    items.push(
+      { type: "separator" },
+      { label: "Fit to Frame", action: () => applyTransformMode("fit") },
+      { label: "Fill Frame", action: () => applyTransformMode("fill") },
+      { label: "Reset Transform", action: resetSelectedTransform },
+    );
+  }
+
+  if (!multi && clip.type === "text") {
+    items.push({
+      label: "Edit Text & Typography",
+      action: () => openTextDialog("edit"),
+    });
+  }
+  if (!multi && clip.type === "blur") {
+    items.push({
+      label: "Edit Blur / Sensor",
+      action: () => openBlurDialog("edit"),
+    });
+  }
+
+  items.push(
+    { type: "separator" },
+    {
+      label: multi ? `Delete (${sel.length} clips)` : "Delete Clip",
+      shortcut: "Del",
+      danger: true,
+      action: deleteSelectedClip,
+    },
+  );
+
+  showContextMenu(event.clientX, event.clientY, items);
+}
+
+function openTimelineEmptyContextMenu(event) {
+  showContextMenu(event.clientX, event.clientY, [
+    {
+      label: "Paste di Playhead",
+      shortcut: "Ctrl+V",
+      disabled: !state.clipboard,
+      action: pasteClipboardClip,
+    },
+    { type: "separator" },
+    { label: "＋ Add Text", action: () => openTextDialog("add") },
+    { label: "＋ Add Blur / Sensor", action: () => openBlurDialog("add") },
+    { label: "＋ Add Track", action: () => addTrack(true) },
+    { type: "separator" },
+    {
+      label: "Select All Clips",
+      shortcut: "Ctrl+A",
+      disabled: state.clips.length === 0,
+      action: selectAllClips,
+    },
+    {
+      label: "Fit Timeline",
+      shortcut: "\\",
+      action: fitTimelineToArea,
+    },
+  ]);
+}
+
+elements.trackLanes.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  const clipEl = event.target.closest(".timeline-clip");
+  if (clipEl?.dataset?.clipId) {
+    openTimelineClipContextMenu(event, clipEl.dataset.clipId);
+  } else {
+    openTimelineEmptyContextMenu(event);
+  }
+});
+
+document.addEventListener("pointerdown", (event) => {
+  if (
+    !elements.contextMenu.hidden &&
+    !elements.contextMenu.contains(event.target)
+  ) {
+    closeContextMenu();
+  }
+});
+window.addEventListener("blur", closeContextMenu);
+window.addEventListener("resize", closeContextMenu);
+elements.timelineScroll.addEventListener("scroll", closeContextMenu);
+
 elements.timelineResizer.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
   event.preventDefault();
@@ -6596,6 +6887,7 @@ document.addEventListener("keydown", (event) => {
     seekTimelineTo(projectDuration());
   } else if (!command && event.key === "Escape") {
     event.preventDefault();
+    closeContextMenu();
     clearSelectedClips();
     renderTimeline();
     updateTimelineControls();
