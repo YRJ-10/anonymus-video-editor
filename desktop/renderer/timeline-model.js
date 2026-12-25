@@ -204,6 +204,141 @@
     };
   }
 
+  const TRANSITION_TYPES = new Set([
+    "none",
+    "fade",
+    "fadeblack",
+    "slideleft",
+    "wipeleft",
+    "zoomin",
+  ]);
+
+  function normalizeTransition(transition) {
+    const type = TRANSITION_TYPES.has(transition?.type) ? transition.type : "none";
+    const duration = roundTime(clampNumber(transition?.duration ?? 0.5, 0.2, 2.0));
+    return { type, duration };
+  }
+
+  function createCompoundClip({ id, clips, tracks = [], trackId = "v1", name = "" }) {
+    if (!id) throw new Error("A compound clip id is required");
+    if (!Array.isArray(clips) || clips.length < 2) {
+      throw new Error("At least 2 clips are required to create a compound clip");
+    }
+    const minStart = Math.min(...clips.map((c) => finiteNumber(c.start, 0)));
+    const maxEnd = Math.max(...clips.map((c) => clipEnd(c)));
+    const duration = Math.max(MIN_CLIP_DURATION, roundTime(maxEnd - minStart));
+    const innerClips = clips.map((c) => ({
+      ...JSON.parse(JSON.stringify(c)),
+      start: roundTime(Math.max(0, finiteNumber(c.start, 0) - minStart)),
+    }));
+    const usedTrackIds = new Set(innerClips.map((c) => c.trackId));
+    const innerTracks = tracks
+      .filter((t) => usedTrackIds.has(t.id))
+      .map((t) => ({ id: t.id, name: t.name, kind: t.kind || (t.id.startsWith("a") ? "audio" : "video") }));
+    if (innerTracks.length === 0) {
+      for (const tid of usedTrackIds) {
+        innerTracks.push({
+          id: tid,
+          name: tid.toUpperCase(),
+          kind: tid.toLowerCase().startsWith("a") ? "audio" : "video",
+        });
+      }
+    }
+    return {
+      id,
+      assetPath: null,
+      assetName: String(name || "").trim() || `Compound (${innerClips.length} clips)`,
+      type: "compound",
+      trackId,
+      start: roundTime(Math.max(0, minStart)),
+      sourceIn: 0,
+      sourceOut: duration,
+      assetDuration: duration,
+      clips: innerClips,
+      tracks: innerTracks,
+      volume: 1,
+      muted: false,
+      fadeIn: 0,
+      fadeOut: 0,
+    };
+  }
+
+  function flattenClips(clips, depth = 0) {
+    if (!Array.isArray(clips) || depth > 8) return [];
+    const result = [];
+    for (const clip of clips) {
+      if (clip.type !== "compound") {
+        result.push(clip);
+        continue;
+      }
+      const compStart = finiteNumber(clip.start, 0);
+      const compEnd = clipEnd(clip);
+      const compSourceIn = finiteNumber(clip.sourceIn, 0);
+      const compMuted = Boolean(clip.muted);
+      const compVolume = clampNumber(clip.volume ?? 1, 0, 2);
+      const expanded = flattenClips(clip.clips || [], depth + 1);
+      for (const child of expanded) {
+        const shiftedStart = roundTime(compStart + child.start - compSourceIn);
+        const childDur = clipDuration(child);
+        const shiftedEnd = roundTime(shiftedStart + childDur);
+        if (shiftedEnd <= compStart + 0.001 || shiftedStart >= compEnd - 0.001) {
+          continue;
+        }
+        const speed = clipSpeed(child);
+        const leftTrim = Math.max(0, compStart - shiftedStart);
+        const rightTrim = Math.max(0, shiftedEnd - compEnd);
+        const nextSourceIn = roundTime(child.sourceIn + leftTrim * speed);
+        const nextSourceOut = roundTime(child.sourceOut - rightTrim * speed);
+        if (nextSourceOut <= nextSourceIn + 0.01) continue;
+        result.push({
+          ...child,
+          start: roundTime(Math.max(compStart, shiftedStart)),
+          sourceIn: nextSourceIn,
+          sourceOut: nextSourceOut,
+          muted: compMuted || Boolean(child.muted),
+          volume: roundTime(clampNumber((child.volume ?? 1) * compVolume, 0, 2)),
+        });
+      }
+    }
+    return result;
+  }
+
+  function unpackCompoundClip(clips, compoundId) {
+    const target = clips.find((c) => c.id === compoundId && c.type === "compound");
+    if (!target) return { clips, unpackedIds: [] };
+    const compStart = finiteNumber(target.start, 0);
+    const compEnd = clipEnd(target);
+    const compSourceIn = finiteNumber(target.sourceIn, 0);
+    const unpacked = [];
+    for (const child of target.clips || []) {
+      const shiftedStart = roundTime(compStart + child.start - compSourceIn);
+      const childDur = clipDuration(child);
+      const shiftedEnd = roundTime(shiftedStart + childDur);
+      if (shiftedEnd <= compStart + 0.001 || shiftedStart >= compEnd - 0.001) continue;
+      const speed = clipSpeed(child);
+      const leftTrim = Math.max(0, compStart - shiftedStart);
+      const rightTrim = Math.max(0, shiftedEnd - compEnd);
+      const nextSourceIn = roundTime(child.sourceIn + leftTrim * speed);
+      const nextSourceOut = roundTime(child.sourceOut - rightTrim * speed);
+      if (nextSourceOut <= nextSourceIn + 0.01) continue;
+      unpacked.push({
+        ...JSON.parse(JSON.stringify(child)),
+        start: roundTime(Math.max(compStart, shiftedStart)),
+        sourceIn: nextSourceIn,
+        sourceOut: nextSourceOut,
+      });
+    }
+    const nextClips = [
+      ...clips.filter((c) => c.id !== compoundId),
+      ...unpacked,
+    ];
+    return {
+      clips: enforceMagneticV1(nextClips),
+      unpackedIds: unpacked.map((c) => c.id),
+      tracks: target.tracks || [],
+    };
+  }
+
   function normalizeTextTypography(input) {
     const fontFamily = String(input?.fontFamily || "").trim().slice(0, 128);
     const fontWeight = input?.fontWeight === "bold" ? "bold" : "normal";
@@ -1047,7 +1182,7 @@
 
   function updateAudioClip(clips, clipId, changes) {
     return updateClip(clips, clipId, (clip) => {
-      if (!["video", "audio"].includes(clip.type)) return clip;
+      if (!["video", "audio", "compound"].includes(clip.type)) return clip;
       return {
         ...clip,
         volume:
@@ -1055,6 +1190,17 @@
             ? clampNumber(clip.volume ?? 1, 0, 2)
             : roundTime(clampNumber(changes.volume, 0, 2)),
         muted: changes.muted === undefined ? Boolean(clip.muted) : Boolean(changes.muted),
+      };
+    });
+  }
+
+  function updateClipTransition(clips, clipId, transition) {
+    return updateClip(clips, clipId, (clip) => {
+      if (!["video", "image"].includes(clip.type)) return clip;
+      const next = normalizeTransition(transition);
+      return {
+        ...clip,
+        transition: next.type === "none" ? undefined : next,
       };
     });
   }
@@ -1150,7 +1296,10 @@
     createAudioAssetClip,
     createBlurClip,
     createClip,
+    createCompoundClip,
     createTextClip,
+    flattenClips,
+    unpackCompoundClip,
     blurEffectAt,
     clearBlurKeyframes,
     clearTextKeyframes,
@@ -1164,6 +1313,7 @@
     normalizeMask,
     normalizeAudioEq,
     normalizeFaceBeauty,
+    normalizeTransition,
     normalizeTextTypography,
     normalizeTransform,
     normalizeBlurEffect,
@@ -1187,6 +1337,7 @@
     updateClipColorAdjustment,
     updateClipMask,
     updateClipFaceBeauty,
+    updateClipTransition,
     updateAudioClip,
     updateClipEffects,
     updateTrackTextStyle,

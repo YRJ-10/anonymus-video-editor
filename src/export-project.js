@@ -10,6 +10,7 @@ const { verifyFile } = require("./verify");
 const { removeMoovMetadataBoxes } = require("./mp4");
 const {
   blurEffectAt,
+  flattenClips,
   normalizeAudioEq,
   normalizeBlurEffect,
   normalizeBlurKeyframes,
@@ -18,6 +19,7 @@ const {
   normalizeTextKeyframes,
   normalizeTextTypography,
   normalizeTransform,
+  normalizeTransition,
   textPositionAt,
   mediaTransformAt,
   normalizeMediaKeyframes,
@@ -704,32 +706,51 @@ async function buildExportPlan(
       };
   const fps = Number(project.fps) === 60 ? 60 : 30;
 
+  const flatClips = flattenClips(project.clips);
   const assetByPath = new Map(project.assets.map((asset) => [asset.path, asset]));
   const trackOrder = new Map(project.tracks.map((track, index) => [track.id, index]));
-  const visualClips = project.clips
+  const visualClips = flatClips
     .filter((clip) => ["video", "image"].includes(clip.type))
     .sort((left, right) => {
       const trackDifference =
         (trackOrder.get(left.trackId) || 0) - (trackOrder.get(right.trackId) || 0);
       return trackDifference || left.start - right.start;
     });
-  const textClips = project.clips
+  const textClips = flatClips
     .filter((clip) => clip.type === "text")
     .sort((left, right) => {
       const trackDifference =
         (trackOrder.get(left.trackId) || 0) - (trackOrder.get(right.trackId) || 0);
       return trackDifference || left.start - right.start;
     });
-  const blurClips = project.clips
+  const blurClips = flatClips
     .filter((clip) => clip.type === "blur")
     .sort((left, right) => {
       const trackDifference =
         (trackOrder.get(left.trackId) || 0) - (trackOrder.get(right.trackId) || 0);
       return trackDifference || left.start - right.start;
     });
-  const detachedAudioClips = project.clips
+  const detachedAudioClips = flatClips
     .filter((clip) => clip.type === "audio")
     .sort((left, right) => left.start - right.start);
+
+  // Detect outgoing tail padding needed when the next clip on the same track has a transition
+  const outgoingTailPad = new Map();
+  for (let i = 0; i < visualClips.length; i += 1) {
+    const clip = visualClips[i];
+    const tr = normalizeTransition(clip.transition);
+    if (tr.type === "none") continue;
+    const trDur = Math.min(tr.duration, clipDuration(clip) * 0.45);
+    if (trDur < 0.05) continue;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const prev = visualClips[j];
+      if (prev.trackId !== clip.trackId) continue;
+      if (Math.abs(clipEnd(prev) - Number(clip.start)) <= 0.08) {
+        outgoingTailPad.set(prev.id, Math.max(outgoingTailPad.get(prev.id) || 0, trDur));
+      }
+      break;
+    }
+  }
   const fontFile = textClips.length > 0 ? findSystemFont() : null;
   if (textClips.length > 0 && !fontFile) {
     throw new Error("No supported system font was found for text rendering");
@@ -889,6 +910,12 @@ async function buildExportPlan(
     const fOut = Math.min(clipLength / 2, Math.max(0, Number(clip.fadeOut) || 0));
     const hasFade = fIn > 0.001 || fOut > 0.001;
     const hasSpeed = Math.abs(speed - 1) > 0.001;
+    const tailPadSec = outgoingTailPad.get(clip.id) || 0;
+    const clipEndExtended = clipEnd(clip) + tailPadSec;
+    const tr = normalizeTransition(clip.transition);
+    const transDur =
+      tr.type !== "none" ? Math.min(tr.duration, clipLength * 0.45) : 0;
+    const hasTransition = tr.type !== "none" && transDur >= 0.05;
 
     if (isAnimatedTransform) {
       // True floating-point sub-pixel pan/zoom via perspective (eval=frame, cubic).
@@ -996,15 +1023,57 @@ async function buildExportPlan(
           `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
         );
       }
+      if (tailPadSec > 0.001) {
+        animPostFilters.push(
+          `tpad=stop_mode=clone:stop_duration=${filterNumber(tailPadSec)}`,
+        );
+      }
       if (Number(clip.start) > 0.0001) {
         animPostFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
       }
       filters.push(`[${workingLabel}]${animPostFilters.join(",")}[${layer}]`);
-      filters.push(
-        `[${currentVideo}][${layer}]overlay=x=0:y=0:format=rgb:` +
-          `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
-          `${filterNumber(clipEnd(clip))})'[${nextVideo}]`,
-      );
+      if (hasTransition) {
+        const trBase = `trBase${index}`;
+        const trPrev = `trPrev${index}`;
+        const trLayerA = `trLayerA${index}`;
+        const trLayerB = `trLayerB${index}`;
+        const trPrevClip = `trPrevClip${index}`;
+        const trNewCanvas = `trNewCanvas${index}`;
+        const trNewClip = `trNewClip${index}`;
+        const trXfade = `trXfade${index}`;
+        const trMid = `trMid${index}`;
+        const trStart = Number(clip.start);
+        const trEnd = trStart + transDur;
+        filters.push(`[${currentVideo}]split=2[${trBase}][${trPrev}]`);
+        filters.push(`[${layer}]split=2[${trLayerA}][${trLayerB}]`);
+        filters.push(
+          `[${trPrev}]trim=start=${filterNumber(trStart)}:duration=${filterNumber(transDur)},setpts=PTS-STARTPTS,fps=${fps},${canvasPixelPipeline}[${trPrevClip}]`,
+        );
+        filters.push(
+          `color=c=black:s=${canvas.width}x${canvas.height}:r=${fps}:d=${filterNumber(transDur)},${canvasPixelPipeline}[${trNewCanvas}]`,
+        );
+        filters.push(
+          `[${trLayerA}]trim=start=${filterNumber(trStart)}:duration=${filterNumber(transDur)},setpts=PTS-STARTPTS,fps=${fps}[${trLayerA}Win]`,
+        );
+        filters.push(
+          `[${trNewCanvas}][${trLayerA}Win]overlay=x=0:y=0:format=${overlayFormat}:shortest=1,${canvasPixelPipeline}[${trNewClip}]`,
+        );
+        filters.push(
+          `[${trPrevClip}][${trNewClip}]xfade=transition=${tr.type}:duration=${filterNumber(transDur)}:offset=0,setpts=PTS+${filterNumber(trStart)}/TB[${trXfade}]`,
+        );
+        filters.push(
+          `[${trBase}][${trXfade}]overlay=x=0:y=0:format=${overlayFormat}:eof_action=pass:shortest=0:enable='between(t,${filterNumber(trStart)},${filterNumber(trEnd)})'[${trMid}]`,
+        );
+        filters.push(
+          `[${trMid}][${trLayerB}]overlay=x=0:y=0:format=${overlayFormat}:eof_action=pass:shortest=0:enable='between(t,${filterNumber(trEnd)},${filterNumber(clipEndExtended)})'[${nextVideo}]`,
+        );
+      } else {
+        filters.push(
+          `[${currentVideo}][${layer}]overlay=x=0:y=0:format=rgb:` +
+            `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
+            `${filterNumber(clipEndExtended)})'[${nextVideo}]`,
+        );
+      }
     } else {
       const targetWidth = Math.max(2, Math.trunc((canvas.width * firstScale) / 2) * 2);
       const targetHeight = Math.max(2, Math.trunc((canvas.height * firstScale) / 2) * 2);
@@ -1021,7 +1090,7 @@ async function buildExportPlan(
             `force_original_aspect_ratio=decrease:force_divisible_by=2:${scaleFlags}`;
       const xExpression = textPositionExpression(xPoints, "x");
       const yExpression = textPositionExpression(yPoints, "y");
-      const needsLocalTime = hasSpeed || hasFade || Boolean(mask);
+      const needsLocalTime = hasSpeed || hasFade || Boolean(mask) || tailPadSec > 0.001;
 
       const layerFilters = [
         `trim=duration=${filterNumber(asset.type === "image" ? clipLength : srcLen)}`,
@@ -1074,6 +1143,11 @@ async function buildExportPlan(
             `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
           );
         }
+        if (tailPadSec > 0.001) {
+          postMask.push(
+            `tpad=stop_mode=clone:stop_duration=${filterNumber(tailPadSec)}`,
+          );
+        }
         if (Number(clip.start) > 0.0001) {
           postMask.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
         }
@@ -1091,18 +1165,64 @@ async function buildExportPlan(
             `fade=t=out:st=${filterNumber(Math.max(0, clipLength - fOut))}:d=${filterNumber(fOut)}:alpha=1`,
           );
         }
+        if (tailPadSec > 0.001) {
+          layerFilters.push(
+            `tpad=stop_mode=clone:stop_duration=${filterNumber(tailPadSec)}`,
+          );
+        }
         if (needsLocalTime && Number(clip.start) > 0.0001) {
           layerFilters.push(`setpts=PTS+${filterNumber(clip.start)}/TB`);
         }
         filters.push(`[${videoInputIndex}:v:0]${layerFilters.join(",")}[${layer}]`);
       }
-      filters.push(
-        `[${currentVideo}][${layer}]overlay=` +
-          `x='round(W*(${xExpression})-w/2+${xOffset})':` +
-          `y='round(H*(${yExpression})-h/2+${yOffset})':format=${overlayFormat}:` +
-          `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
-          `${filterNumber(clipEnd(clip))})'[${nextVideo}]`,
-      );
+      if (hasTransition) {
+        const trBase = `trBase${index}`;
+        const trPrev = `trPrev${index}`;
+        const trLayerA = `trLayerA${index}`;
+        const trLayerB = `trLayerB${index}`;
+        const trPrevClip = `trPrevClip${index}`;
+        const trNewCanvas = `trNewCanvas${index}`;
+        const trNewClip = `trNewClip${index}`;
+        const trXfade = `trXfade${index}`;
+        const trMid = `trMid${index}`;
+        const trStart = Number(clip.start);
+        const trEnd = trStart + transDur;
+        filters.push(`[${currentVideo}]split=2[${trBase}][${trPrev}]`);
+        filters.push(`[${layer}]split=2[${trLayerA}][${trLayerB}]`);
+        filters.push(
+          `[${trPrev}]trim=start=${filterNumber(trStart)}:duration=${filterNumber(transDur)},setpts=PTS-STARTPTS,fps=${fps},${canvasPixelPipeline}[${trPrevClip}]`,
+        );
+        filters.push(
+          `color=c=black:s=${canvas.width}x${canvas.height}:r=${fps}:d=${filterNumber(transDur)},${canvasPixelPipeline}[${trNewCanvas}]`,
+        );
+        filters.push(
+          `[${trLayerA}]trim=start=${filterNumber(trStart)}:duration=${filterNumber(transDur)},setpts=PTS-STARTPTS,fps=${fps}[${trLayerA}Win]`,
+        );
+        filters.push(
+          `[${trNewCanvas}][${trLayerA}Win]overlay=x='round(W*(${xExpression})-w/2+${xOffset})':y='round(H*(${yExpression})-h/2+${yOffset})':format=${overlayFormat}:shortest=1,${canvasPixelPipeline}[${trNewClip}]`,
+        );
+        filters.push(
+          `[${trPrevClip}][${trNewClip}]xfade=transition=${tr.type}:duration=${filterNumber(transDur)}:offset=0,setpts=PTS+${filterNumber(trStart)}/TB[${trXfade}]`,
+        );
+        filters.push(
+          `[${trBase}][${trXfade}]overlay=x=0:y=0:format=${overlayFormat}:eof_action=pass:shortest=0:enable='between(t,${filterNumber(trStart)},${filterNumber(trEnd)})'[${trMid}]`,
+        );
+        filters.push(
+          `[${trMid}][${trLayerB}]overlay=` +
+            `x='round(W*(${xExpression})-w/2+${xOffset})':` +
+            `y='round(H*(${yExpression})-h/2+${yOffset})':format=${overlayFormat}:` +
+            `eof_action=pass:shortest=0:enable='between(t,${filterNumber(trEnd)},` +
+            `${filterNumber(clipEndExtended)})'[${nextVideo}]`,
+        );
+      } else {
+        filters.push(
+          `[${currentVideo}][${layer}]overlay=` +
+            `x='round(W*(${xExpression})-w/2+${xOffset})':` +
+            `y='round(H*(${yExpression})-h/2+${yOffset})':format=${overlayFormat}:` +
+            `eof_action=pass:shortest=0:enable='between(t,${filterNumber(clip.start)},` +
+            `${filterNumber(clipEndExtended)})'[${nextVideo}]`,
+        );
+      }
     }
     currentVideo = nextVideo;
 
@@ -1124,8 +1244,14 @@ async function buildExportPlan(
           asset.path,
         );
       }
+      const audioClipForFilter =
+        hasTransition && !(Number(clip.fadeIn) > 0.001)
+          ? { ...clip, fadeIn: transDur * 0.5 }
+          : tailPadSec > 0.001 && !(Number(clip.fadeOut) > 0.001)
+            ? { ...clip, fadeOut: tailPadSec * 0.5 }
+            : clip;
       const audioLabel = `audio${index}`;
-      filters.push(buildAudioFilterChain(audioInputIndex, clip, audioLabel));
+      filters.push(buildAudioFilterChain(audioInputIndex, audioClipForFilter, audioLabel));
       audioLabels.push(audioLabel);
     }
   }

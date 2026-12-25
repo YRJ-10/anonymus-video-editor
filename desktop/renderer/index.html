@@ -186,7 +186,8 @@
                   <button id="add-blur" type="button">+ Blur</button>
                   <button id="edit-blur" type="button" disabled>Edit blur</button>
                   <button id="transform-color" type="button" disabled>Color</button>
-                  <button id="clip-fx" type="button" disabled title="Speed, Voice Pitch, Fade In/Out">FX</button>
+                  <button id="clip-fx" type="button" disabled title="Speed, Voice Pitch, EQ, Fade">FX</button>
+                  <button id="clip-transition" type="button" disabled title="Add basic transition into selected clip">Transisi</button>
               </div>
               <button id="detach-audio" type="button" disabled>Detach audio</button>
               <button id="mute-audio" type="button" disabled>Mute</button>
@@ -210,6 +211,10 @@
           </div>
 
           <section class="timeline-panel" aria-label="Video timeline">
+            <div id="compound-breadcrumb" class="compound-breadcrumb" hidden>
+              <button id="exit-compound" type="button">← Kembali ke Timeline Utama</button>
+              <span id="compound-breadcrumb-label">Editing Compound</span>
+            </div>
             <div class="timeline-toolbar">
               <div class="timeline-title">
                 <strong>Timeline</strong>
@@ -243,6 +248,13 @@
                 <button id="paste-clip" type="button" title="Paste clip (Ctrl+V)" disabled>
                   Paste
                   <kbd>Ctrl+V</kbd>
+                </button>
+                <button id="compound-clips" type="button" title="Join selected clips into 1 compound clip (Ctrl+G)" disabled>
+                  Join
+                  <kbd>Ctrl+G</kbd>
+                </button>
+                <button id="unpack-compound" type="button" title="Unpack compound clip (Ctrl+Shift+G)" hidden>
+                  Unpack
                 </button>
                 <button id="split-clip" type="button" disabled title="Slice at playhead (S)">
                   Slice
@@ -762,6 +774,38 @@
           <button id="cancel-beauty" type="button">Cancel</button>
           <button id="reset-beauty" type="button">Reset</button>
           <button class="primary-button" type="submit">Apply beauty</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="transition-dialog" class="text-dialog transition-dialog">
+      <form id="transition-form" method="dialog">
+        <div class="dialog-heading">
+          <div>
+            <span class="eyebrow">CLIP TRANSITION</span>
+            <h2>Basic Transitions</h2>
+          </div>
+          <button id="close-transition-dialog" class="icon-button" type="button">×</button>
+        </div>
+        <div id="transition-presets" class="transition-grid">
+          <button type="button" data-transition="none">None</button>
+          <button type="button" data-transition="fade">Crossfade</button>
+          <button type="button" data-transition="fadeblack">Fade Black</button>
+          <button type="button" data-transition="slideleft">Slide Left</button>
+          <button type="button" data-transition="wipeleft">Wipe Left</button>
+          <button type="button" data-transition="zoomin">Zoom In</button>
+        </div>
+        <div class="color-grid">
+          <label>
+            Duration
+            <input id="transition-duration" type="range" min="0.2" max="2.0" step="0.1" value="0.5" />
+            <span id="transition-duration-value">0.5s</span>
+          </label>
+        </div>
+        <p class="mask-help-text">Transisi masuk diterapkan di awal clip terpilih (video &amp; audio menyambung halus).</p>
+        <div class="dialog-actions">
+          <button id="cancel-transition" type="button">Cancel</button>
+          <button class="primary-button" type="submit">Apply</button>
         </div>
       </form>
     </dialog>

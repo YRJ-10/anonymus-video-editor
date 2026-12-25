@@ -10,6 +10,7 @@ const {
   normalizeTextKeyframes,
   normalizeTextTypography,
   normalizeTransform,
+  normalizeTransition,
   normalizeMediaKeyframes,
 } = require("./renderer/timeline-model");
 
@@ -73,90 +74,115 @@ function normalizeProject(input) {
   });
 
   const assetPaths = new Set(assets.map((asset) => asset.path));
-  const clipIds = new Set();
-  const clips = input.clips.map((clip) => {
-    const id = cleanString(clip?.id, 128);
-    const type = clip?.type;
-    const trackId = cleanString(clip?.trackId, 64);
-    if (!id || clipIds.has(id)) throw new Error("Clip ids must be unique");
-    if (!["video", "image", "text", "audio", "blur"].includes(type)) {
-      throw new Error("Unsupported clip type");
-    }
-    if (!trackIds.has(trackId)) throw new Error("Clip references an unknown track");
-    if (!["text", "blur"].includes(type) && !assetPaths.has(clip.assetPath)) {
-      throw new Error("Clip references an unknown asset");
-    }
-    clipIds.add(id);
 
-    const normalized = {
-      id,
-      assetPath: ["text", "blur"].includes(type) ? null : cleanString(clip.assetPath),
-      assetName: cleanString(clip.assetName, 512),
-      type,
-      trackId,
-      start: Math.max(0, finite(clip.start)),
-      sourceIn: Math.max(0, finite(clip.sourceIn)),
-      sourceOut: Math.max(0, finite(clip.sourceOut)),
-      assetDuration: Math.max(0, finite(clip.assetDuration)),
-    };
-    if (normalized.sourceOut <= normalized.sourceIn) {
-      throw new Error("Clip source range is invalid");
-    }
+  function normalizeClipList(rawClips, validTrackIds, depth = 0) {
+    if (!Array.isArray(rawClips) || depth > 8) return [];
+    const clipIds = new Set();
+    return rawClips.map((clip) => {
+      const id = cleanString(clip?.id, 128);
+      const type = clip?.type;
+      const trackId = cleanString(clip?.trackId, 64);
+      if (!id || clipIds.has(id)) throw new Error("Clip ids must be unique");
+      if (!["video", "image", "text", "audio", "blur", "compound"].includes(type)) {
+        throw new Error("Unsupported clip type");
+      }
+      if (!validTrackIds.has(trackId)) throw new Error("Clip references an unknown track");
+      if (!["text", "blur", "compound"].includes(type) && !assetPaths.has(clip.assetPath)) {
+        throw new Error("Clip references an unknown asset");
+      }
+      clipIds.add(id);
 
-    if (type === "text") {
-      normalized.text = cleanString(clip.text, 240);
-      if (!normalized.text.trim()) throw new Error("Text clip cannot be empty");
-      normalized.fontSize = Math.min(160, Math.max(12, finite(clip.fontSize, 48)));
-      normalized.color = /^#[0-9a-f]{6}$/i.test(clip.color) ? clip.color : "#ffffff";
-      normalized.x = Math.min(100, Math.max(0, finite(clip.x, 50)));
-      normalized.y = Math.min(100, Math.max(0, finite(clip.y, 50)));
-      normalized.bgBox = Boolean(clip.bgBox);
-      Object.assign(normalized, normalizeTextTypography(clip));
-      normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
-      normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
-      normalized.keyframes = normalizeTextKeyframes(
-        clip.keyframes,
-        normalized.assetDuration,
-        { x: normalized.x, y: normalized.y },
-      );
-    } else if (type === "audio") {
-      normalized.volume = Math.min(2, Math.max(0, finite(clip.volume, 1)));
-      normalized.muted = Boolean(clip.muted);
-      normalized.speed = Math.min(4, Math.max(0.1, finite(clip.speed, 1)));
-      normalized.pitch = Math.round(Math.min(12, Math.max(-12, finite(clip.pitch, 0))));
-      if (clip.audioEq) normalized.audioEq = normalizeAudioEq(clip.audioEq);
-      normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
-      normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
-    } else if (type === "blur") {
-      normalized.assetName = cleanString(clip.assetName, 512) || "Blur / Sensor";
-      normalized.effect = normalizeBlurEffect(clip.effect);
-      normalized.keyframes = normalizeBlurKeyframes(
-        clip.keyframes,
-        normalized.assetDuration,
-        normalized.effect,
-      );
-    } else {
-      normalized.transform = normalizeTransform(clip.transform, trackId);
-      normalized.keyframes = normalizeMediaKeyframes(
-        clip.keyframes,
-        normalized.assetDuration,
-        normalized.transform,
+      const normalized = {
+        id,
+        assetPath: ["text", "blur", "compound"].includes(type) ? null : cleanString(clip.assetPath),
+        assetName: cleanString(clip.assetName, 512),
+        type,
         trackId,
-      );
-      normalized.colorAdjustment = normalizeColorAdjustment(clip.colorAdjustment);
-      if (clip.mask?.enabled) normalized.mask = normalizeMask(clip.mask);
-      if (clip.faceBeauty?.enabled) normalized.faceBeauty = normalizeFaceBeauty(clip.faceBeauty);
-      normalized.volume = Math.min(2, Math.max(0, finite(clip.volume, 1)));
-      normalized.muted = Boolean(clip.muted);
-      normalized.audioDetached = Boolean(clip.audioDetached);
-      normalized.speed = type === "video" ? Math.min(4, Math.max(0.1, finite(clip.speed, 1))) : 1;
-      normalized.pitch = type === "video" ? Math.round(Math.min(12, Math.max(-12, finite(clip.pitch, 0)))) : 0;
-      if (type === "video" && clip.audioEq) normalized.audioEq = normalizeAudioEq(clip.audioEq);
-      normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
-      normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
-    }
-    return normalized;
-  });
+        start: Math.max(0, finite(clip.start)),
+        sourceIn: Math.max(0, finite(clip.sourceIn)),
+        sourceOut: Math.max(0, finite(clip.sourceOut)),
+        assetDuration: Math.max(0, finite(clip.assetDuration)),
+      };
+      if (normalized.sourceOut <= normalized.sourceIn) {
+        throw new Error("Clip source range is invalid");
+      }
+
+      if (type === "compound") {
+        const innerTracks = Array.isArray(clip.tracks) && clip.tracks.length > 0
+          ? clip.tracks.map((t, i) => ({
+              id: cleanString(t?.id, 64) || `v${i + 1}`,
+              name: cleanString(t?.name, 64) || `V${i + 1}`,
+              kind: t?.kind === "audio" || String(t?.id || "").toLowerCase().startsWith("a") ? "audio" : "video",
+            }))
+          : [{ id: trackId, name: trackId.toUpperCase(), kind: "video" }];
+        const innerTrackIds = new Set(innerTracks.map((t) => t.id));
+        normalized.assetName = normalized.assetName || "Compound clip";
+        normalized.tracks = innerTracks;
+        normalized.clips = normalizeClipList(clip.clips || [], innerTrackIds, depth + 1);
+        normalized.volume = Math.min(2, Math.max(0, finite(clip.volume, 1)));
+        normalized.muted = Boolean(clip.muted);
+        normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
+        normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
+      } else if (type === "text") {
+        normalized.text = cleanString(clip.text, 240);
+        if (!normalized.text.trim()) throw new Error("Text clip cannot be empty");
+        normalized.fontSize = Math.min(160, Math.max(12, finite(clip.fontSize, 48)));
+        normalized.color = /^#[0-9a-f]{6}$/i.test(clip.color) ? clip.color : "#ffffff";
+        normalized.x = Math.min(100, Math.max(0, finite(clip.x, 50)));
+        normalized.y = Math.min(100, Math.max(0, finite(clip.y, 50)));
+        normalized.bgBox = Boolean(clip.bgBox);
+        Object.assign(normalized, normalizeTextTypography(clip));
+        normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
+        normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
+        normalized.keyframes = normalizeTextKeyframes(
+          clip.keyframes,
+          normalized.assetDuration,
+          { x: normalized.x, y: normalized.y },
+        );
+      } else if (type === "audio") {
+        normalized.volume = Math.min(2, Math.max(0, finite(clip.volume, 1)));
+        normalized.muted = Boolean(clip.muted);
+        normalized.speed = Math.min(4, Math.max(0.1, finite(clip.speed, 1)));
+        normalized.pitch = Math.round(Math.min(12, Math.max(-12, finite(clip.pitch, 0))));
+        if (clip.audioEq) normalized.audioEq = normalizeAudioEq(clip.audioEq);
+        normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
+        normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
+      } else if (type === "blur") {
+        normalized.assetName = cleanString(clip.assetName, 512) || "Blur / Sensor";
+        normalized.effect = normalizeBlurEffect(clip.effect);
+        normalized.keyframes = normalizeBlurKeyframes(
+          clip.keyframes,
+          normalized.assetDuration,
+          normalized.effect,
+        );
+      } else {
+        normalized.transform = normalizeTransform(clip.transform, trackId);
+        normalized.keyframes = normalizeMediaKeyframes(
+          clip.keyframes,
+          normalized.assetDuration,
+          normalized.transform,
+          trackId,
+        );
+        normalized.colorAdjustment = normalizeColorAdjustment(clip.colorAdjustment);
+        if (clip.mask?.enabled) normalized.mask = normalizeMask(clip.mask);
+        if (clip.faceBeauty?.enabled) normalized.faceBeauty = normalizeFaceBeauty(clip.faceBeauty);
+        if (clip.transition && clip.transition.type && clip.transition.type !== "none") {
+          normalized.transition = normalizeTransition(clip.transition);
+        }
+        normalized.volume = Math.min(2, Math.max(0, finite(clip.volume, 1)));
+        normalized.muted = Boolean(clip.muted);
+        normalized.audioDetached = Boolean(clip.audioDetached);
+        normalized.speed = type === "video" ? Math.min(4, Math.max(0.1, finite(clip.speed, 1))) : 1;
+        normalized.pitch = type === "video" ? Math.round(Math.min(12, Math.max(-12, finite(clip.pitch, 0)))) : 0;
+        if (type === "video" && clip.audioEq) normalized.audioEq = normalizeAudioEq(clip.audioEq);
+        normalized.fadeIn = Math.min(3, Math.max(0, finite(clip.fadeIn, 0)));
+        normalized.fadeOut = Math.min(3, Math.max(0, finite(clip.fadeOut, 0)));
+      }
+      return normalized;
+    });
+  }
+
+  const clips = normalizeClipList(input.clips, trackIds);
 
   const activeTrackId = trackIds.has(input.activeTrackId)
     ? input.activeTrackId

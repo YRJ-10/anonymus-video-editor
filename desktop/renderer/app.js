@@ -12,6 +12,11 @@ const elements = {
   redo: document.querySelector("#redo"),
   copyClip: document.querySelector("#copy-clip"),
   pasteClip: document.querySelector("#paste-clip"),
+  compoundClips: document.querySelector("#compound-clips"),
+  unpackCompound: document.querySelector("#unpack-compound"),
+  compoundBreadcrumb: document.querySelector("#compound-breadcrumb"),
+  exitCompound: document.querySelector("#exit-compound"),
+  compoundBreadcrumbLabel: document.querySelector("#compound-breadcrumb-label"),
   exportVideo: document.querySelector("#export-video"),
   projectName: document.querySelector("#project-name"),
   appStatus: document.querySelector("#app-status"),
@@ -48,6 +53,14 @@ const elements = {
   transformBeauty: document.querySelector("#transform-beauty"),
   transformColor: document.querySelector("#transform-color"),
   clipFx: document.querySelector("#clip-fx"),
+  clipTransition: document.querySelector("#clip-transition"),
+  transitionDialog: document.querySelector("#transition-dialog"),
+  transitionForm: document.querySelector("#transition-form"),
+  transitionPresets: document.querySelector("#transition-presets"),
+  transitionDuration: document.querySelector("#transition-duration"),
+  transitionDurationValue: document.querySelector("#transition-duration-value"),
+  closeTransitionDialog: document.querySelector("#close-transition-dialog"),
+  cancelTransition: document.querySelector("#cancel-transition"),
   transformReset: document.querySelector("#transform-reset"),
   transformBox: document.querySelector("#transform-box"),
   cropDialog: document.querySelector("#crop-dialog"),
@@ -309,6 +322,9 @@ const state = {
   beautyPreviewClipId: null,
   beautyPreviewFrameCount: 0,
   fxEqPreset: "flat",
+  compoundStack: [],
+  transitionOriginal: null,
+  transitionSelectedType: "none",
 };
 
 function activeMediaElement() {
@@ -433,9 +449,10 @@ function targetVideoTrack() {
 }
 
 function clipsAtPlayhead() {
-  return Timeline.findClipsAt(state.clips, state.playhead).sort(
-    (a, b) => trackOrder(a.trackId) - trackOrder(b.trackId),
-  );
+  return Timeline.findClipsAt(
+    Timeline.flattenClips(state.clips),
+    state.playhead,
+  ).sort((a, b) => trackOrder(a.trackId) - trackOrder(b.trackId));
 }
 
 function topClipAtPlayhead() {
@@ -607,6 +624,16 @@ function updateEditControls() {
   elements.redo.disabled = !state.history || !History.canRedo(state.history);
   elements.copyClip.disabled = selectedClipsList().length === 0;
   elements.pasteClip.disabled = !state.clipboard;
+  const selAll = selectedClipsList();
+  elements.compoundClips.disabled = selAll.length < 2;
+  const hasCompoundSelected = selAll.some((c) => c.type === "compound");
+  elements.unpackCompound.hidden = !hasCompoundSelected;
+  elements.unpackCompound.disabled = !hasCompoundSelected;
+  elements.compoundBreadcrumb.hidden = state.compoundStack.length === 0;
+  if (state.compoundStack.length > 0) {
+    const top = state.compoundStack[state.compoundStack.length - 1];
+    elements.compoundBreadcrumbLabel.textContent = `Isi Compound: ${top.compoundName}`;
+  }
   elements.exportVideo.disabled =
     state.clips.length === 0 || state.exportInProgress;
   updateDirtyState();
@@ -728,6 +755,7 @@ function projectPayload() {
 }
 
 async function saveProject() {
+  while (state.compoundStack.length > 0) exitCompoundClip(false);
   try {
     const result = await window.anonEditor.saveProject(projectPayload());
     if (!result) return;
@@ -880,6 +908,7 @@ async function ensureGpuDetection() {
 }
 
 function prepareExportDialog() {
+  while (state.compoundStack.length > 0) exitCompoundClip(false);
   if (state.exportInProgress || state.clips.length === 0) return;
   const canvas = currentCanvas();
   const fps = currentFps();
@@ -943,7 +972,7 @@ async function waitForSeek(video, targetTime) {
 }
 
 async function runFaceBeautyExportPass(payload, fps) {
-  const beautyClips = payload.clips.filter(
+  const beautyClips = Timeline.flattenClips(payload.clips).filter(
     (clip) =>
       ["video", "image"].includes(clip.type) &&
       window.FaceBeauty?.isActive(clip.faceBeauty),
@@ -1069,7 +1098,7 @@ async function exportTimeline() {
   let usedBeautySession = false;
   try {
     const payload = projectPayload();
-    const hasBeauty = payload.clips.some(
+    const hasBeauty = Timeline.flattenClips(payload.clips).some(
       (clip) =>
         ["video", "image"].includes(clip.type) &&
         window.FaceBeauty?.isActive(clip.faceBeauty),
@@ -1471,34 +1500,74 @@ function applyMediaClipStyle(element, clip) {
   );
   const cw = elements.compositionSurface.clientWidth;
   const ch = elements.compositionSurface.clientHeight;
+  const tr = Timeline.normalizeTransition(clip.transition);
+  const clipDur = Timeline.clipDuration(clip);
+  const trDur =
+    tr.type !== "none" ? Math.min(tr.duration, clipDur * 0.45) : 0;
+  const localT = state.playhead - clip.start;
+  const inTransition = tr.type !== "none" && trDur >= 0.05 && localT >= 0 && localT < trDur;
+  const trProgress = inTransition ? clamp(localT / trDur, 0, 1) : 1;
+
+  let slideOffsetPx = 0;
+  let extraScale = 1;
+  let trOpacity = 1;
+  let trBrightness = 1;
+  let wipeRightPct = null;
+
+  if (inTransition) {
+    if (tr.type === "fade") {
+      trOpacity = trProgress;
+    } else if (tr.type === "fadeblack") {
+      trBrightness = trProgress < 0.5 ? 0 : (trProgress - 0.5) * 2;
+    } else if (tr.type === "slideleft") {
+      slideOffsetPx = (1 - trProgress) * (cw || 960);
+    } else if (tr.type === "wipeleft") {
+      wipeRightPct = (1 - trProgress) * 100;
+    } else if (tr.type === "zoomin") {
+      extraScale = 1 + (1 - trProgress) * 0.22;
+      trOpacity = trProgress;
+    }
+  }
+
+  const finalScale = transform.scale * extraScale;
   if (cw > 0 && ch > 0) {
     const elW = (frame.width / 100) * cw;
     const elH = (frame.height / 100) * ch;
-    const tx = (transform.x / 100) * cw - elW / 2;
+    const tx = (transform.x / 100) * cw - elW / 2 + slideOffsetPx;
     const ty = (transform.y / 100) * ch - elH / 2;
     setStyleIfChanged(element, "left", "0px");
     setStyleIfChanged(element, "top", "0px");
     element.style.transform =
       `translate3d(${tx.toFixed(3)}px, ${ty.toFixed(3)}px, 0) ` +
-      `scale3d(${transform.scale}, ${transform.scale}, 1)`;
+      `scale3d(${finalScale}, ${finalScale}, 1)`;
   } else {
     setStyleIfChanged(element, "left", `${transform.x}%`);
     setStyleIfChanged(element, "top", `${transform.y}%`);
-    element.style.transform = `translate(-50%, -50%) scale(${transform.scale})`;
+    element.style.transform = `translate(-50%, -50%) scale(${finalScale})`;
   }
   const hasCrop =
     transform.crop.top > 0.0001 ||
     transform.crop.right > 0.0001 ||
     transform.crop.bottom > 0.0001 ||
     transform.crop.left > 0.0001;
-  setStyleIfChanged(
-    element,
-    "clipPath",
-    hasCrop
-      ? `inset(${transform.crop.top * 100}% ${transform.crop.right * 100}% ` +
-          `${transform.crop.bottom * 100}% ${transform.crop.left * 100}%)`
-      : "none",
-  );
+  if (wipeRightPct !== null) {
+    const rightPct = Math.max(transform.crop.right * 100, wipeRightPct);
+    setStyleIfChanged(
+      element,
+      "clipPath",
+      `inset(${transform.crop.top * 100}% ${rightPct.toFixed(2)}% ` +
+        `${transform.crop.bottom * 100}% ${transform.crop.left * 100}%)`,
+    );
+  } else {
+    setStyleIfChanged(
+      element,
+      "clipPath",
+      hasCrop
+        ? `inset(${transform.crop.top * 100}% ${transform.crop.right * 100}% ` +
+            `${transform.crop.bottom * 100}% ${transform.crop.left * 100}%)`
+        : "none",
+    );
+  }
   const maskUrl = maskCssUrl(clip);
   setStyleIfChanged(element, "maskImage", maskUrl);
   setStyleIfChanged(element, "webkitMaskImage", maskUrl);
@@ -1508,11 +1577,16 @@ function applyMediaClipStyle(element, clip) {
     "webkitMaskSize",
     maskUrl === "none" ? "" : "100% 100%",
   );
-  setStyleIfChanged(element, "filter", colorCssFilter(clip));
+  const baseFilter = colorCssFilter(clip);
+  const finalFilter =
+    trBrightness < 0.999
+      ? `${baseFilter === "none" ? "" : `${baseFilter} `}brightness(${(trBrightness * 100).toFixed(1)}%)`
+      : baseFilter;
+  setStyleIfChanged(element, "filter", finalFilter);
   setStyleIfChanged(
     element,
     "opacity",
-    String(clipFadeFactor(clip, state.playhead)),
+    String(clipFadeFactor(clip, state.playhead) * trOpacity),
   );
 }
 
@@ -2050,7 +2124,7 @@ function updateAddToTimelineButton() {
 
 function audioEditableClips() {
   return selectedClipsList().filter((clip) => {
-    if (clip.type === "audio") return true;
+    if (clip.type === "audio" || clip.type === "compound") return true;
     const asset = assetForClip(clip);
     return clip.type === "video" && asset?.hasAudio && !clip.audioDetached;
   });
@@ -2793,6 +2867,13 @@ function updateTimelineControls() {
     clip?.type !== "text" || !textHasKeyframes(clip);
   elements.editBlur.disabled = clip?.type !== "blur";
   elements.clipFx.disabled = selectedFxClips().length === 0;
+  elements.clipTransition.disabled = selectedMediaClips().length === 0;
+  elements.clipTransition.classList.toggle(
+    "active",
+    selectedMediaClips().some(
+      (c) => c.transition?.type && c.transition.type !== "none",
+    ),
+  );
   elements.timelineTimecode.textContent = formatTimelineTime(state.playhead);
   updateAudioControls();
   updateAddToTimelineButton();
@@ -3169,15 +3250,23 @@ function renderClips() {
 
     const body = document.createElement("span");
     body.className = "clip-body";
+    if (clip.transition?.type && clip.transition.type !== "none") {
+      const trBadge = document.createElement("span");
+      trBadge.className = "clip-transition-badge";
+      trBadge.textContent = "⇄";
+      trBadge.title = `Transition: ${clip.transition.type} (${clip.transition.duration}s)`;
+      body.append(trBadge);
+    }
     const label = document.createElement("strong");
     const fxTags = [];
     if (Timeline.clipSpeed(clip) !== 1) fxTags.push(`${Timeline.clipSpeed(clip)}x`);
     if (Number(clip.pitch) && clip.pitch !== 0) {
       fxTags.push(`${clip.pitch > 0 ? "+" : ""}${clip.pitch}st`);
     }
-    label.textContent = fxTags.length > 0
-      ? `${clip.assetName} (${fxTags.join(" · ")})`
-      : clip.assetName;
+    const baseName =
+      clip.type === "compound" ? `▣ ${clip.assetName}` : clip.assetName;
+    label.textContent =
+      fxTags.length > 0 ? `${baseName} (${fxTags.join(" · ")})` : baseName;
     body.append(label);
 
     const rightHandle = document.createElement("span");
@@ -3218,6 +3307,11 @@ function renderClips() {
         event.stopPropagation();
         state.selectedClipId = clip.id;
         openBlurDialog("edit");
+      });
+    } else if (clip.type === "compound") {
+      element.addEventListener("dblclick", (event) => {
+        event.stopPropagation();
+        enterCompoundClip(clip.id);
       });
     }
     lane.append(element);
@@ -3331,10 +3425,116 @@ function splitAtPlayhead() {
   if (!result.rightId) return;
 
   state.clips = result.clips;
-  state.selectedClipId = result.rightId;
+  setSingleSelectedClip(result.rightId);
   renderTimeline();
   renderComposition();
   commitEdit();
+}
+
+function joinSelectedIntoCompound() {
+  const selected = selectedClipsList();
+  if (selected.length < 2) return;
+  const selectedIds = new Set(selected.map((c) => c.id));
+  const sortedByTrack = [...selected].sort(
+    (a, b) => trackOrder(a.trackId) - trackOrder(b.trackId) || a.start - b.start,
+  );
+  const destTrackId = sortedByTrack.some((c) => c.trackId === "v1")
+    ? "v1"
+    : sortedByTrack[0].trackId;
+  const compound = Timeline.createCompoundClip({
+    id: crypto.randomUUID(),
+    clips: selected,
+    tracks: state.tracks,
+    trackId: destTrackId,
+  });
+  const remaining = state.clips.filter((c) => !selectedIds.has(c.id));
+  state.clips = Timeline.enforceMagneticV1([...remaining, compound]);
+  setSingleSelectedClip(compound.id);
+  renderTimeline();
+  renderComposition();
+  commitEdit();
+  showStatus(`Joined ${selected.length} clips into Compound (klik 2x untuk buka)`);
+}
+
+function unpackSelectedCompound() {
+  const compounds = selectedClipsList().filter((c) => c.type === "compound");
+  if (compounds.length === 0) return;
+  let nextClips = state.clips;
+  const allUnpackedIds = [];
+  for (const comp of compounds) {
+    const res = Timeline.unpackCompoundClip(nextClips, comp.id);
+    nextClips = res.clips;
+    allUnpackedIds.push(...res.unpackedIds);
+    for (const tr of res.tracks || []) {
+      if (!state.tracks.some((existing) => existing.id === tr.id)) {
+        state.tracks.push({ ...tr });
+      }
+    }
+  }
+  state.clips = nextClips;
+  state.selectedClipIds = new Set(allUnpackedIds);
+  state.selectedClipId = allUnpackedIds[0] || null;
+  renderTimeline();
+  renderComposition();
+  commitEdit();
+  showStatus(`Unpacked into ${allUnpackedIds.length} clips`);
+}
+
+function enterCompoundClip(compoundId) {
+  const comp = state.clips.find(
+    (c) => c.id === compoundId && c.type === "compound",
+  );
+  if (!comp) return;
+  if (state.timelinePlaying) toggleTimelinePlayback();
+  state.compoundStack.push({
+    compoundId: comp.id,
+    compoundName: comp.assetName,
+    parentClips: structuredClone(state.clips),
+    parentTracks: structuredClone(state.tracks),
+    parentPlayhead: state.playhead,
+  });
+  state.tracks =
+    Array.isArray(comp.tracks) && comp.tracks.length > 0
+      ? structuredClone(comp.tracks)
+      : [{ id: "v1", name: "V1", kind: "video" }];
+  state.clips = structuredClone(comp.clips || []);
+  state.playhead = 0;
+  clearSelectedClips();
+  renderTimeline();
+  renderComposition();
+  updateEditControls();
+  showStatus(`Opened ${comp.assetName} — klik "Kembali ke Timeline Utama" jika selesai`);
+}
+
+function exitCompoundClip(record = true) {
+  if (state.compoundStack.length === 0) return;
+  if (state.timelinePlaying) toggleTimelinePlayback();
+  const frame = state.compoundStack.pop();
+  const editedInnerClips = structuredClone(state.clips);
+  const editedInnerTracks = structuredClone(state.tracks);
+  const maxEnd = Math.max(
+    Timeline.MIN_CLIP_DURATION,
+    ...editedInnerClips.map(Timeline.clipEnd),
+  );
+  const nextParentClips = frame.parentClips.map((c) => {
+    if (c.id !== frame.compoundId) return c;
+    return {
+      ...c,
+      assetName: `Compound (${editedInnerClips.length} clips)`,
+      clips: editedInnerClips,
+      tracks: editedInnerTracks,
+      sourceOut: Math.max(Timeline.MIN_CLIP_DURATION, Math.round(maxEnd * 10000) / 10000),
+      assetDuration: Math.max(Timeline.MIN_CLIP_DURATION, Math.round(maxEnd * 10000) / 10000),
+    };
+  });
+  state.tracks = frame.parentTracks;
+  state.clips = Timeline.enforceMagneticV1(nextParentClips);
+  state.playhead = frame.parentPlayhead;
+  setSingleSelectedClip(frame.compoundId);
+  renderTimeline();
+  renderComposition();
+  updateEditControls();
+  if (record) commitEdit();
 }
 
 function deleteSelectedClip() {
@@ -5395,6 +5595,66 @@ function applyFxDialog() {
   if (count > 1) showStatus(`FX applied to ${count} clips`);
 }
 
+function syncTransitionPresetButtons() {
+  for (const btn of elements.transitionPresets.querySelectorAll("button")) {
+    btn.classList.toggle(
+      "active",
+      btn.dataset.transition === state.transitionSelectedType,
+    );
+  }
+  elements.transitionDurationValue.textContent = `${Number(elements.transitionDuration.value).toFixed(1)}s`;
+}
+
+function previewTransition() {
+  const clips = selectedMediaClips();
+  if (clips.length === 0) return;
+  syncTransitionPresetButtons();
+  const tr = {
+    type: state.transitionSelectedType,
+    duration: Number(elements.transitionDuration.value),
+  };
+  for (const clip of clips) {
+    state.clips = Timeline.updateClipTransition(state.clips, clip.id, tr);
+  }
+  renderTimeline();
+  renderComposition();
+}
+
+function openTransitionDialog() {
+  const clips = selectedMediaClips();
+  if (clips.length === 0) return;
+  const primary = selectedMediaClip() || clips[0];
+  const tr = Timeline.normalizeTransition(primary.transition);
+  state.transitionOriginal = new Map(
+    clips.map((c) => [c.id, Timeline.normalizeTransition(c.transition)]),
+  );
+  state.transitionSelectedType = tr.type;
+  elements.transitionDuration.value = String(tr.duration);
+  syncTransitionPresetButtons();
+  if (!elements.transitionDialog.open) elements.transitionDialog.show();
+}
+
+function cancelTransitionDialog() {
+  if (state.transitionOriginal instanceof Map) {
+    for (const [clipId, orig] of state.transitionOriginal.entries()) {
+      state.clips = Timeline.updateClipTransition(state.clips, clipId, orig);
+    }
+    renderTimeline();
+    renderComposition();
+  }
+  state.transitionOriginal = null;
+  elements.transitionDialog.close();
+}
+
+function applyTransitionDialog() {
+  const count = selectedMediaClips().length;
+  previewTransition();
+  state.transitionOriginal = null;
+  elements.transitionDialog.close();
+  commitEdit();
+  if (count > 1) showStatus(`Transition applied to ${count} clips`);
+}
+
 elements.addMedia.addEventListener("click", addMedia);
 elements.addToTimeline.addEventListener("click", addSelectedAssetToTimeline);
 elements.addTrack.addEventListener("click", addTrack);
@@ -5431,6 +5691,27 @@ elements.transformMask.addEventListener("click", openMaskDialog);
 elements.transformBeauty.addEventListener("click", openBeautyDialog);
 elements.transformColor.addEventListener("click", openColorDialog);
 elements.clipFx.addEventListener("click", openFxDialog);
+elements.clipTransition.addEventListener("click", openTransitionDialog);
+elements.compoundClips.addEventListener("click", joinSelectedIntoCompound);
+elements.unpackCompound.addEventListener("click", unpackSelectedCompound);
+elements.exitCompound.addEventListener("click", () => exitCompoundClip(true));
+for (const btn of elements.transitionPresets.querySelectorAll("button")) {
+  btn.addEventListener("click", () => {
+    state.transitionSelectedType = btn.dataset.transition;
+    previewTransition();
+  });
+}
+elements.transitionDuration.addEventListener("input", previewTransition);
+elements.transitionForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  applyTransitionDialog();
+});
+elements.closeTransitionDialog.addEventListener("click", cancelTransitionDialog);
+elements.cancelTransition.addEventListener("click", cancelTransitionDialog);
+elements.transitionDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  cancelTransitionDialog();
+});
 elements.transformReset.addEventListener("click", resetSelectedTransform);
 elements.addMediaKeyframe.addEventListener("click", addSelectedMediaKeyframe);
 elements.clearMediaKeyframes.addEventListener(
@@ -6261,6 +6542,12 @@ document.addEventListener("keydown", (event) => {
   } else if (command && key === "k") {
     event.preventDefault();
     splitAtPlayhead();
+  } else if (command && event.shiftKey && key === "g") {
+    event.preventDefault();
+    unpackSelectedCompound();
+  } else if (command && key === "g") {
+    event.preventDefault();
+    joinSelectedIntoCompound();
   } else if (command && key === "c") {
     event.preventDefault();
     copySelectedClip();

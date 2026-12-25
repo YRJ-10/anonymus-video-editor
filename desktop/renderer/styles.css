@@ -556,7 +556,7 @@ button {
 .preview-fullscreen-button {
   position: absolute;
   z-index: 20;
-  top: 12px;
+  bottom: 12px;
   right: 12px;
   display: grid;
   place-items: center;
@@ -568,6 +568,11 @@ button {
   color: #d2d4dc;
   font-size: 15px;
   cursor: pointer;
+}
+
+.preview-viewport:fullscreen .preview-fullscreen-button {
+  bottom: 72px;
+  right: 18px;
 }
 
 .preview-fullscreen-button:hover {
@@ -2564,4 +2569,103 @@ kbd {
   background: #7c6cff;
   cursor: nwse-resize;
   pointer-events: auto;
+}
+
+.compound-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: linear-gradient(90deg, rgba(35, 134, 114, 0.28), rgba(22, 24, 30, 0.95));
+  border-bottom: 1px solid rgba(61, 214, 140, 0.35);
+  font-size: 11px;
+  color: #c8f5df;
+}
+
+.compound-breadcrumb button {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid rgba(61, 214, 140, 0.5);
+  border-radius: 5px;
+  background: rgba(35, 134, 114, 0.35);
+  color: #ebfff5;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.compound-breadcrumb button:hover {
+  background: rgba(61, 214, 140, 0.45);
+}
+
+.timeline-clip.compound {
+  border-color: #35b98e;
+  background: linear-gradient(180deg, rgba(31, 108, 86, 0.92), rgba(20, 68, 56, 0.96));
+}
+
+.timeline-clip.compound.selected {
+  border-color: #6df5c7;
+  box-shadow: 0 0 0 1px #6df5c7;
+}
+
+.clip-transition-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  margin-right: 4px;
+  border-radius: 3px;
+  background: rgba(124, 108, 255, 0.35);
+  border: 1px solid rgba(167, 154, 255, 0.55);
+  color: #ebe7ff;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.transition-dialog {
+  position: fixed;
+  top: 92px;
+  right: 22px;
+  left: auto;
+  bottom: auto;
+  margin: 0;
+  width: min(320px, calc(100vw - 32px));
+  z-index: 40;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+
+.transition-dialog::backdrop {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.transition-dialog form {
+  gap: 11px;
+  padding: 15px;
+}
+
+.transition-dialog .dialog-heading h2 {
+  font-size: 15px;
+}
+
+.transition-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.transition-grid button {
+  height: 30px;
+  border: 1px solid #383a46;
+  border-radius: 6px;
+  background: #1b1d23;
+  color: #d0d2dc;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.transition-grid button.active {
+  border-color: #7c6cff;
+  background: #4e438f;
+  color: #ffffff;
 }
