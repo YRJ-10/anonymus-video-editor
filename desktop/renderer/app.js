@@ -188,6 +188,7 @@ const elements = {
   compositionSurface: document.querySelector("#composition-surface"),
   overlayStage: document.querySelector("#overlay-stage"),
   previewEmpty: document.querySelector("#preview-empty"),
+  transitionPrevCanvas: document.querySelector("#transition-prev-canvas"),
   video: document.querySelector("#video-preview"),
   audio: document.querySelector("#audio-preview"),
   image: document.querySelector("#image-preview"),
@@ -460,6 +461,13 @@ function targetVideoTrack() {
     state.tracks.find((track) => trackKind(track.id) === "video") ||
     null
   );
+}
+
+function findFlattenedClipById(clipId) {
+  if (!clipId) return null;
+  const direct = state.clips.find((c) => c.id === clipId);
+  if (direct && direct.type !== "compound") return direct;
+  return Timeline.flattenClips(state.clips).find((c) => c.id === clipId) || null;
 }
 
 function clipsAtPlayhead() {
@@ -1426,10 +1434,17 @@ function maskCssUrl(clip) {
   const mask = Timeline.normalizeMask(clip.mask);
   if (mask.shape === "polygon" && mask.points.length < 3) return "none";
 
-  const filterDef =
-    mask.feather > 0
-      ? `<filter id="f" x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation="${(mask.feather * 0.35).toFixed(2)}"/></filter>`
-      : "";
+  let filterDef = "";
+  if (mask.feather > 0) {
+    const canvas = currentCanvas();
+    const frame = mediaFramePercent(clip);
+    const clipW = Math.max(64, (frame.width / 100) * canvas.width);
+    const clipH = Math.max(64, (frame.height / 100) * canvas.height);
+    const sigmaPx = mask.feather * 0.58;
+    const stdX = (sigmaPx * 100) / clipW;
+    const stdY = (sigmaPx * 100) / clipH;
+    filterDef = `<filter id="f" x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation="${stdX.toFixed(3)} ${stdY.toFixed(3)}"/></filter>`;
+  }
   const filterAttr = mask.feather > 0 ? ' filter="url(#f)"' : "";
 
   const makeShape = (fill) => {
@@ -1459,27 +1474,252 @@ function maskCssUrl(clip) {
   return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
 }
 
-function syncVignetteOverlay(clipsOrClip) {
-  let vig = 0;
-  if (Array.isArray(clipsOrClip)) {
-    for (let i = clipsOrClip.length - 1; i >= 0; i -= 1) {
-      const v = Number(clipsOrClip[i]?.colorAdjustment?.vignette) || 0;
-      if (v > 0.1) {
-        vig = v;
-        break;
-      }
-    }
-  } else {
-    vig = Number(clipsOrClip?.colorAdjustment?.vignette) || 0;
+function vignetteGradientForAmount(vig) {
+  const angle = Math.PI / 5 + (vig / 100) * (Math.PI / 4);
+  const alphaAt = (d) => {
+    const a = Math.min(d * angle, Math.PI / 2);
+    const cos = Math.cos(a);
+    const keep = cos * cos * cos * cos;
+    return Math.min(0.95, Math.max(0, 1 - keep));
+  };
+  const stops = [0, 0.25, 0.5, 0.72, 0.88, 1.0].map(
+    (d) => `rgba(0,0,0,${alphaAt(d).toFixed(3)}) ${(d * 100).toFixed(0)}%`,
+  );
+  return `radial-gradient(ellipse farthest-corner at center, ${stops.join(", ")})`;
+}
+
+function syncClipVignetteElement(vigEl, clip) {
+  const vig = Number(clip?.colorAdjustment?.vignette) || 0;
+  if (!vigEl || vig <= 0.1) {
+    if (vigEl) vigEl.style.opacity = "0";
+    return;
   }
-  if (vig > 0.1) {
-    const strength = Math.min(0.85, (vig / 100) * 0.78);
-    const inner = Math.max(25, 62 - (vig / 100) * 28);
-    elements.vignetteOverlay.style.background =
-      `radial-gradient(circle, rgba(0,0,0,0) ${inner}%, rgba(0,0,0,${strength.toFixed(3)}) 100%)`;
-    elements.vignetteOverlay.style.opacity = "1";
-  } else {
-    elements.vignetteOverlay.style.opacity = "0";
+  applyMediaClipStyle(vigEl, clip, { skipFilter: true });
+  setStyleIfChanged(vigEl, "background", vignetteGradientForAmount(vig));
+}
+
+function syncVignetteOverlay(baseClip) {
+  syncClipVignetteElement(elements.vignetteOverlay, baseClip || null);
+}
+
+const overlayBeautyState = new Map();
+
+function syncOverlayBeautyCanvas(sourceEl, canvasEl, clip, forceDetect = false) {
+  if (!sourceEl || !canvasEl || !clip) return;
+  const active = Boolean(
+    state.timelinePreview && window.FaceBeauty?.isActive(clip.faceBeauty),
+  );
+  if (!active) {
+    canvasEl.hidden = true;
+    return;
+  }
+  const ready =
+    clip.type === "video"
+      ? sourceEl.readyState >= 2 && sourceEl.videoWidth > 0
+      : sourceEl.complete && sourceEl.naturalWidth > 0;
+  if (!ready) return;
+
+  canvasEl.hidden = false;
+  applyMediaClipStyle(canvasEl, clip);
+  sourceEl.style.opacity = "0";
+
+  let entry = overlayBeautyState.get(clip.id);
+  if (!entry) {
+    entry = { faces: null, busy: false, frameCount: 0 };
+    overlayBeautyState.set(clip.id, entry);
+  }
+  if (entry.busy) return;
+  const beauty = Timeline.normalizeFaceBeauty(clip.faceBeauty);
+  entry.frameCount += 1;
+  const reuseFaces =
+    !forceDetect &&
+    state.timelinePlaying &&
+    entry.faces &&
+    entry.frameCount % 3 !== 0;
+
+  entry.busy = true;
+  window.FaceBeauty.processFrame(
+    sourceEl,
+    canvasEl,
+    beauty,
+    reuseFaces ? entry.faces : null,
+  )
+    .then((res) => {
+      if (res?.faces?.length > 0) entry.faces = res.faces;
+    })
+    .catch(() => {})
+    .finally(() => {
+      entry.busy = false;
+    });
+}
+
+let transitionSnapshotInfo = {
+  incomingClipId: null,
+  prevClipId: null,
+  hasFrame: false,
+};
+
+function findPreviousTrackClip(clip) {
+  if (!clip) return null;
+  const flat = Timeline.flattenClips(state.clips).filter(
+    (c) => ["video", "image"].includes(c.type) && c.trackId === clip.trackId && c.id !== clip.id,
+  );
+  let best = null;
+  for (const cand of flat) {
+    if (Math.abs(Timeline.clipEnd(cand) - clip.start) <= 0.08) {
+      best = cand;
+      break;
+    }
+  }
+  return best;
+}
+
+function captureTransitionSnapshotFromStage(incomingClip, prevClip) {
+  const canvas = elements.transitionPrevCanvas;
+  if (!canvas || !incomingClip || !prevClip) return;
+  const cw = elements.compositionSurface.clientWidth || 640;
+  const ch = elements.compositionSurface.clientHeight || 360;
+  const w = Math.max(160, Math.min(960, Math.round(cw)));
+  const h = Math.max(90, Math.min(540, Math.round(ch)));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, w, h);
+
+  let src = null;
+  if (!elements.beautyCanvas.hidden && elements.beautyCanvas.width > 0) {
+    src = elements.beautyCanvas;
+  } else if (elements.video.classList.contains("visible") && elements.video.readyState >= 2 && elements.video.videoWidth > 0) {
+    src = elements.video;
+  } else if (elements.image.classList.contains("visible") && elements.image.complete && elements.image.naturalWidth > 0) {
+    src = elements.image;
+  }
+  if (!src) return;
+
+  const sw = src.videoWidth || src.naturalWidth || src.width || w;
+  const sh = src.videoHeight || src.naturalHeight || src.height || h;
+  if (sw <= 0 || sh <= 0) return;
+  const transform = Timeline.normalizeTransform(prevClip.transform, prevClip.trackId);
+  const scaleToFit =
+    transform.fitMode === "fill"
+      ? Math.max(w / sw, h / sh)
+      : Math.min(w / sw, h / sh);
+  const dw = sw * scaleToFit * transform.scale;
+  const dh = sh * scaleToFit * transform.scale;
+  const dx = (transform.x / 100) * w - dw / 2;
+  const dy = (transform.y / 100) * h - dh / 2;
+  ctx.save();
+  try {
+    const f = colorCssFilter(prevClip);
+    if (f && f !== "none") ctx.filter = f;
+  } catch {
+    // Ignore unsupported canvas filter.
+  }
+  ctx.drawImage(src, dx, dy, dw, dh);
+  ctx.restore();
+  transitionSnapshotInfo = {
+    incomingClipId: incomingClip.id,
+    prevClipId: prevClip.id,
+    hasFrame: true,
+  };
+}
+
+function captureTransitionSnapshotFromImageAsset(incomingClip, prevClip) {
+  const asset = assetForClip(prevClip);
+  if (!asset || asset.type !== "image" || !asset.url) return;
+  const img = new Image();
+  img.onload = () => {
+    const canvas = elements.transitionPrevCanvas;
+    if (!canvas) return;
+    const cw = elements.compositionSurface.clientWidth || 640;
+    const ch = elements.compositionSurface.clientHeight || 360;
+    const w = Math.max(160, Math.min(960, Math.round(cw)));
+    const h = Math.max(90, Math.min(540, Math.round(ch)));
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, w, h);
+    const transform = Timeline.normalizeTransform(prevClip.transform, prevClip.trackId);
+    const scaleToFit =
+      transform.fitMode === "fill"
+        ? Math.max(w / img.naturalWidth, h / img.naturalHeight)
+        : Math.min(w / img.naturalWidth, h / img.naturalHeight);
+    const dw = img.naturalWidth * scaleToFit * transform.scale;
+    const dh = img.naturalHeight * scaleToFit * transform.scale;
+    const dx = (transform.x / 100) * w - dw / 2;
+    const dy = (transform.y / 100) * h - dh / 2;
+    ctx.drawImage(img, dx, dy, dw, dh);
+    transitionSnapshotInfo = {
+      incomingClipId: incomingClip.id,
+      prevClipId: prevClip.id,
+      hasFrame: true,
+    };
+    syncTransitionPreview(incomingClip);
+  };
+  img.src = asset.url;
+}
+
+function syncTransitionPreview(baseClip) {
+  const canvas = elements.transitionPrevCanvas;
+  if (!canvas) return;
+  if (!baseClip || !state.timelinePreview) {
+    canvas.hidden = true;
+    canvas.classList.remove("visible");
+    return;
+  }
+  const tr = Timeline.normalizeTransition(baseClip.transition);
+  const clipDur = Timeline.clipDuration(baseClip);
+  const trDur =
+    tr.type !== "none" ? Math.min(tr.duration, clipDur * 0.45) : 0;
+  const localT = state.playhead - baseClip.start;
+  const inTransition =
+    tr.type !== "none" && trDur >= 0.05 && localT >= 0 && localT < trDur;
+
+  if (!inTransition) {
+    canvas.hidden = true;
+    canvas.classList.remove("visible");
+    return;
+  }
+
+  if (
+    !transitionSnapshotInfo.hasFrame ||
+    transitionSnapshotInfo.incomingClipId !== baseClip.id
+  ) {
+    const prevClip = findPreviousTrackClip(baseClip);
+    if (prevClip && prevClip.type === "image") {
+      captureTransitionSnapshotFromImageAsset(baseClip, prevClip);
+    }
+    canvas.hidden = true;
+    canvas.classList.remove("visible");
+    return;
+  }
+
+  const trProgress = clamp(localT / trDur, 0, 1);
+  const cw = elements.compositionSurface.clientWidth || 960;
+  canvas.hidden = false;
+  canvas.classList.add("visible");
+  if (tr.type === "fade") {
+    canvas.style.opacity = "1";
+    canvas.style.transform = "none";
+  } else if (tr.type === "fadeblack") {
+    canvas.style.opacity = String(trProgress < 0.5 ? 1 - trProgress * 2 : 0);
+    canvas.style.transform = "none";
+  } else if (tr.type === "slideleft") {
+    canvas.style.opacity = "1";
+    canvas.style.transform = `translate3d(${(-trProgress * cw).toFixed(2)}px, 0, 0)`;
+  } else if (tr.type === "wipeleft") {
+    canvas.style.opacity = "1";
+    canvas.style.transform = "none";
+  } else if (tr.type === "zoomin") {
+    canvas.style.opacity = "1";
+    canvas.style.transform = `scale(${(1 + trProgress * 0.14).toFixed(4)})`;
   }
 }
 
@@ -1575,7 +1815,8 @@ function setStyleIfChanged(element, property, value) {
   }
 }
 
-function applyMediaClipStyle(element, clip) {
+function applyMediaClipStyle(element, clip, options = {}) {
+  const skipFilter = Boolean(options?.skipFilter);
   const transform = Timeline.mediaTransformAt(clip, state.playhead);
   const frame = mediaFramePercent(clip);
   if (!element.classList.contains("timeline-layer")) {
@@ -1610,17 +1851,21 @@ function applyMediaClipStyle(element, clip) {
   let extraScale = 1;
   let trOpacity = 1;
   let trBrightness = 1;
-  let wipeRightPct = null;
+  let wipeLeftPct = null;
 
   if (inTransition) {
     if (tr.type === "fade") {
       trOpacity = trProgress;
     } else if (tr.type === "fadeblack") {
-      trBrightness = trProgress < 0.5 ? 0 : (trProgress - 0.5) * 2;
+      if (trProgress < 0.5) {
+        trOpacity = 0;
+      } else {
+        trOpacity = (trProgress - 0.5) * 2;
+      }
     } else if (tr.type === "slideleft") {
       slideOffsetPx = (1 - trProgress) * (cw || 960);
     } else if (tr.type === "wipeleft") {
-      wipeRightPct = (1 - trProgress) * 100;
+      wipeLeftPct = (1 - trProgress) * 100;
     } else if (tr.type === "zoomin") {
       extraScale = 1 + (1 - trProgress) * 0.22;
       trOpacity = trProgress;
@@ -1648,13 +1893,13 @@ function applyMediaClipStyle(element, clip) {
     transform.crop.right > 0.0001 ||
     transform.crop.bottom > 0.0001 ||
     transform.crop.left > 0.0001;
-  if (wipeRightPct !== null) {
-    const rightPct = Math.max(transform.crop.right * 100, wipeRightPct);
+  if (wipeLeftPct !== null) {
+    const leftPct = Math.max(transform.crop.left * 100, wipeLeftPct);
     setStyleIfChanged(
       element,
       "clipPath",
-      `inset(${transform.crop.top * 100}% ${rightPct.toFixed(2)}% ` +
-        `${transform.crop.bottom * 100}% ${transform.crop.left * 100}%)`,
+      `inset(${transform.crop.top * 100}% ${transform.crop.right * 100}% ` +
+        `${transform.crop.bottom * 100}% ${leftPct.toFixed(2)}%)`,
     );
   } else {
     setStyleIfChanged(
@@ -1675,12 +1920,14 @@ function applyMediaClipStyle(element, clip) {
     "webkitMaskSize",
     maskUrl === "none" ? "" : "100% 100%",
   );
-  const baseFilter = colorCssFilter(clip);
-  const finalFilter =
-    trBrightness < 0.999
-      ? `${baseFilter === "none" ? "" : `${baseFilter} `}brightness(${(trBrightness * 100).toFixed(1)}%)`
-      : baseFilter;
-  setStyleIfChanged(element, "filter", finalFilter);
+  if (!skipFilter) {
+    const baseFilter = colorCssFilter(clip);
+    const finalFilter =
+      trBrightness < 0.999
+        ? `${baseFilter === "none" ? "" : `${baseFilter} `}brightness(${(trBrightness * 100).toFixed(1)}%)`
+        : baseFilter;
+    setStyleIfChanged(element, "filter", finalFilter);
+  }
   setStyleIfChanged(
     element,
     "opacity",
@@ -2300,29 +2547,191 @@ function setSelectedAudio(changes, record = true) {
   }
 }
 
+let previewAudioCtx = null;
+let previewPitchWorkletPromise = null;
+let previewPitchWorkletReady = false;
+const previewAudioChains = new WeakMap();
+
+function ensurePreviewAudioContext() {
+  if (!previewAudioCtx) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    previewAudioCtx = new AudioCtx();
+    if (previewAudioCtx.audioWorklet && !previewPitchWorkletPromise) {
+      previewPitchWorkletPromise = previewAudioCtx.audioWorklet
+        .addModule("./pitch-worklet.js")
+        .then(() => {
+          previewPitchWorkletReady = true;
+        })
+        .catch(() => {
+          previewPitchWorkletReady = false;
+        });
+    }
+  }
+  return previewAudioCtx;
+}
+
+function resumePreviewAudioContext() {
+  if (previewAudioCtx && previewAudioCtx.state === "suspended") {
+    previewAudioCtx.resume().catch(() => {});
+  }
+}
+
+function clipNeedsWebAudio(clip) {
+  if (!clip) return false;
+  const vol = clip.volume ?? 1;
+  if (vol > 1.001) return true;
+  if (Math.abs(Math.round(Number(clip.pitch) || 0)) > 0) return true;
+  const eq = clip.audioEq ? Timeline.normalizeAudioEq(clip.audioEq) : null;
+  if (
+    eq &&
+    (eq.highpass ||
+      Math.abs(eq.bass) > 0.05 ||
+      Math.abs(eq.mid) > 0.05 ||
+      Math.abs(eq.treble) > 0.05)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function clipTransitionAudioFactor(clip, time = state.playhead) {
+  if (!clip || (Number(clip.fadeIn) || 0) > 0.001) return 1;
+  const tr = Timeline.normalizeTransition(clip.transition);
+  if (tr.type === "none") return 1;
+  const trDur = Math.min(tr.duration, Timeline.clipDuration(clip) * 0.45);
+  if (trDur < 0.05) return 1;
+  const fadeDur = trDur * 0.5;
+  const local = time - clip.start;
+  if (local >= 0 && local < fadeDur) return clamp(local / fadeDur, 0, 1);
+  return 1;
+}
+
+function attachMediaAudioChain(mediaEl) {
+  const existing = previewAudioChains.get(mediaEl);
+  if (existing) {
+    if (previewPitchWorkletReady && !existing.pitchNode && previewAudioCtx) {
+      try {
+        const pitchNode = new AudioWorkletNode(previewAudioCtx, "anon-pitch-shifter");
+        existing.treble.disconnect();
+        existing.treble.connect(pitchNode);
+        pitchNode.connect(existing.gain);
+        existing.pitchNode = pitchNode;
+      } catch {
+        // Keep direct chain if worklet node fails.
+      }
+    }
+    return existing;
+  }
+  const ctx = ensurePreviewAudioContext();
+  if (!ctx) return null;
+  try {
+    const source = ctx.createMediaElementSource(mediaEl);
+    const highpass = ctx.createBiquadFilter();
+    highpass.type = "highpass";
+    highpass.Q.value = 0.707;
+    highpass.frequency.value = 1;
+
+    const bass = ctx.createBiquadFilter();
+    bass.type = "lowshelf";
+    bass.frequency.value = 100;
+    bass.gain.value = 0;
+
+    const mid = ctx.createBiquadFilter();
+    mid.type = "peaking";
+    mid.frequency.value = 1000;
+    mid.Q.value = 1.0;
+    mid.gain.value = 0;
+
+    const treble = ctx.createBiquadFilter();
+    treble.type = "highshelf";
+    treble.frequency.value = 8000;
+    treble.gain.value = 0;
+
+    const gain = ctx.createGain();
+    gain.gain.value = 1;
+
+    let pitchNode = null;
+    if (previewPitchWorkletReady) {
+      try {
+        pitchNode = new AudioWorkletNode(ctx, "anon-pitch-shifter");
+      } catch {
+        pitchNode = null;
+      }
+    }
+
+    source.connect(highpass);
+    highpass.connect(bass);
+    bass.connect(mid);
+    mid.connect(treble);
+    if (pitchNode) {
+      treble.connect(pitchNode);
+      pitchNode.connect(gain);
+    } else {
+      treble.connect(gain);
+    }
+    gain.connect(ctx.destination);
+
+    const chain = { source, highpass, bass, mid, treble, pitchNode, gain };
+    previewAudioChains.set(mediaEl, chain);
+    if (!pitchNode && previewPitchWorkletPromise) {
+      previewPitchWorkletPromise.then(() => {
+        if (previewAudioChains.get(mediaEl) === chain && !chain.pitchNode && previewPitchWorkletReady) {
+          attachMediaAudioChain(mediaEl);
+          applyAudioPreviewLevels();
+        }
+      });
+    }
+    return chain;
+  } catch {
+    return null;
+  }
+}
+
+function applyMediaAudioFx(mediaEl, clip) {
+  if (!mediaEl || !clip) return;
+  const muted = Boolean(clip.audioDetached || clip.muted);
+  const fadeMult =
+    clipFadeFactor(clip, state.playhead) *
+    clipTransitionAudioFactor(clip, state.playhead);
+  const targetGain = muted ? 0 : clamp((clip.volume ?? 1) * fadeMult, 0, 2);
+  const speed = Timeline.clipSpeed(clip);
+  if (mediaEl.playbackRate !== speed) mediaEl.playbackRate = speed;
+
+  if (clipNeedsWebAudio(clip) || previewAudioChains.has(mediaEl)) {
+    const chain = attachMediaAudioChain(mediaEl);
+    if (chain) {
+      mediaEl.muted = muted;
+      mediaEl.volume = 1;
+      const eq = Timeline.normalizeAudioEq(clip.audioEq);
+      const pitch = Math.round(clamp(Number(clip.pitch) || 0, -12, 12));
+      chain.highpass.frequency.value = eq.highpass ? 80 : 1;
+      chain.bass.gain.value = eq.bass;
+      chain.mid.gain.value = eq.mid;
+      chain.treble.gain.value = eq.treble;
+      chain.gain.gain.value = targetGain;
+      if (chain.pitchNode) {
+        const param = chain.pitchNode.parameters.get("semitones");
+        if (param) param.value = pitch;
+      }
+      if (state.timelinePlaying) resumePreviewAudioContext();
+      return;
+    }
+  }
+
+  mediaEl.muted = muted;
+  mediaEl.volume = clamp(targetGain, 0, 1);
+}
+
 function applyAudioPreviewLevels() {
-  const baseClip = state.clips.find((clip) => clip.id === state.baseClipId);
+  const baseClip = findFlattenedClipById(state.baseClipId);
   if (baseClip?.type === "video") {
-    elements.video.muted = Boolean(baseClip.audioDetached || baseClip.muted);
-    elements.video.volume = clamp(
-      (baseClip.volume ?? 1) * clipFadeFactor(baseClip, state.playhead),
-      0,
-      1,
-    );
-    elements.video.playbackRate = Timeline.clipSpeed(baseClip);
+    applyMediaAudioFx(elements.video, baseClip);
   }
   for (const media of overlayVideos()) {
-    const clip = state.clips.find(
-      (candidate) => candidate.id === media.dataset.clipId,
-    );
+    const clip = findFlattenedClipById(media.dataset.clipId);
     if (!clip) continue;
-    media.muted = Boolean(clip.audioDetached || clip.muted);
-    media.volume = clamp(
-      (clip.volume ?? 1) * clipFadeFactor(clip, state.playhead),
-      0,
-      1,
-    );
-    media.playbackRate = Timeline.clipSpeed(clip);
+    applyMediaAudioFx(media, clip);
   }
 }
 
@@ -3955,7 +4364,15 @@ function beginTextPositionDrag(event, clipId) {
   event.preventDefault();
   event.stopPropagation();
   state.selectedClipId = clipId;
-  state.textDrag = { clipId };
+  const el = event.currentTarget;
+  const elRect = el?.getBoundingClientRect?.();
+  state.textDrag = {
+    clipId,
+    grabOffsetX: elRect ? event.clientX - elRect.left : 0,
+    grabOffsetY: elRect ? event.clientY - elRect.top : 0,
+    elWidth: elRect ? elRect.width : 0,
+    elHeight: elRect ? elRect.height : 0,
+  };
   renderTimeline();
   renderComposition();
 }
@@ -3964,8 +4381,12 @@ function updateTextPosition(event) {
   if (!state.textDrag) return;
   const rect = elements.compositionSurface.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
-  const x = ((event.clientX - rect.left) / rect.width) * 100;
-  const y = ((event.clientY - rect.top) / rect.height) * 100;
+  const availW = Math.max(1, rect.width - (state.textDrag.elWidth || 0));
+  const availH = Math.max(1, rect.height - (state.textDrag.elHeight || 0));
+  const desiredLeft = event.clientX - rect.left - (state.textDrag.grabOffsetX || 0);
+  const desiredTop = event.clientY - rect.top - (state.textDrag.grabOffsetY || 0);
+  const x = clamp((desiredLeft / availW) * 100, 0, 100);
+  const y = clamp((desiredTop / availH) * 100, 0, 100);
   const clip = state.clips.find(
     (candidate) => candidate.id === state.textDrag.clipId,
   );
@@ -4163,13 +4584,19 @@ function exportSafeBlurRegion(clip) {
   return { x: position.x, y: position.y, width, height };
 }
 
+function previewBlurPx(strength) {
+  const previewHeight = elements.compositionSurface.clientHeight || 540;
+  const scale = previewHeight / Math.max(1, currentCanvas().height);
+  return Math.max(0.5, strength * 0.58 * scale);
+}
+
 function applyBlurRegionStyle(element, region, strength) {
   const canvas = currentCanvas();
   element.style.left = `${((region.x + region.width / 2) / canvas.width) * 100}%`;
   element.style.top = `${((region.y + region.height / 2) / canvas.height) * 100}%`;
   element.style.width = `${(region.width / canvas.width) * 100}%`;
   element.style.height = `${(region.height / canvas.height) * 100}%`;
-  element.style.setProperty("--blur-preview", `${Math.max(1, strength / 2)}px`);
+  element.style.setProperty("--blur-preview", `${previewBlurPx(strength).toFixed(2)}px`);
 }
 
 function applyBlurOverlayStyle(element, effect) {
@@ -4179,7 +4606,7 @@ function applyBlurOverlayStyle(element, effect) {
   element.style.height = `${effect.height}%`;
   element.style.setProperty(
     "--blur-preview",
-    `${Math.max(1, effect.strength / 2)}px`,
+    `${previewBlurPx(effect.strength).toFixed(2)}px`,
   );
 }
 
@@ -4255,6 +4682,18 @@ function renderComposition() {
     ["video", "image"].includes(clip.type),
   );
   const baseClip = mediaClips[0] || null;
+  const prevBaseId = state.baseClipId;
+  if (
+    baseClip &&
+    prevBaseId &&
+    prevBaseId !== baseClip.id &&
+    Timeline.normalizeTransition(baseClip.transition).type !== "none"
+  ) {
+    const prevClip = findFlattenedClipById(prevBaseId);
+    if (prevClip && prevClip.trackId === baseClip.trackId) {
+      captureTransitionSnapshotFromStage(baseClip, prevClip);
+    }
+  }
   state.baseClipId = baseClip?.id || null;
   state.compositionSignature = compositionKey(activeClips, baseClip);
   elements.audio.pause();
@@ -4282,23 +4721,17 @@ function renderComposition() {
         asset.type === "video" ? elements.video : elements.image,
         baseClip,
       );
-      syncVignetteOverlay(mediaClips);
+      syncTransitionPreview(baseClip);
+      syncVignetteOverlay(baseClip);
       syncBeautyPreview(baseClip, !state.timelinePlaying);
       if (asset.type === "video") {
-        elements.video.muted = Boolean(
-          baseClip.audioDetached || baseClip.muted,
-        );
-        elements.video.volume = clamp(
-          (baseClip.volume ?? 1) * clipFadeFactor(baseClip, state.playhead),
-          0,
-          1,
-        );
-        elements.video.playbackRate = Timeline.clipSpeed(baseClip);
+        applyMediaAudioFx(elements.video, baseClip);
       }
     } else {
       elements.video.pause();
       elements.video.classList.remove("visible");
       elements.image.classList.remove("visible");
+      syncTransitionPreview(null);
       elements.play.disabled = true;
       elements.seek.disabled = true;
     }
@@ -4306,6 +4739,7 @@ function renderComposition() {
     elements.video.pause();
     elements.video.classList.remove("visible");
     elements.image.classList.remove("visible");
+    syncTransitionPreview(null);
     syncVignetteOverlay(null);
     syncBeautyPreview(null, false);
     elements.play.disabled = true;
@@ -4379,29 +4813,26 @@ function renderComposition() {
       const typo = Timeline.normalizeTextTypography(clip);
       text.style.left = `${position.x}%`;
       text.style.top = `${position.y}%`;
+      text.style.transform = `translate(${-position.x}%, ${-position.y}%)`;
       text.style.color = clip.color;
       text.style.fontFamily = typo.fontFamily || "inherit";
       text.style.fontWeight = typo.fontWeight;
       text.style.fontStyle = typo.fontStyle;
       text.style.textAlign = typo.align;
       const previewHeight = elements.compositionSurface.clientHeight || 540;
-      const scaledFontPx = Math.max(
-        8,
-        (clip.fontSize * previewHeight) / currentCanvas().height,
-      );
+      const textScale = previewHeight / Math.max(1, currentCanvas().height);
+      const scaledFontPx = Math.max(8, clip.fontSize * textScale);
       text.style.fontSize = `${scaledFontPx}px`;
-      text.style.lineHeight = `${scaledFontPx + (typo.lineSpacing * previewHeight) / currentCanvas().height}px`;
+      text.style.lineHeight = `${scaledFontPx + typo.lineSpacing * textScale}px`;
+      text.style.padding = clip.bgBox ? `${(10 * textScale).toFixed(1)}px` : "0px";
       if (typo.outlineWidth > 0) {
-        const strokePx = Math.max(
-          0.5,
-          (typo.outlineWidth * previewHeight) / currentCanvas().height,
-        );
-        text.style.webkitTextStroke = `${strokePx.toFixed(2)}px ${typo.outlineColor}`;
+        const strokePx = Math.max(0.5, typo.outlineWidth * textScale);
+        text.style.webkitTextStroke = `${(strokePx * 2).toFixed(2)}px ${typo.outlineColor}`;
       } else {
         text.style.webkitTextStroke = "";
       }
       text.style.textShadow = typo.shadow
-        ? "2px 2px 4px rgba(0, 0, 0, 0.85)"
+        ? `${(2 * textScale).toFixed(2)}px ${(2 * textScale).toFixed(2)}px 0 rgba(0, 0, 0, 0.75)`
         : "none";
       text.style.zIndex = String(zIndex + 200);
       text.addEventListener("pointerdown", (event) => {
@@ -4437,10 +4868,13 @@ function renderComposition() {
     if (clip.type === "audio") {
       const asset = assetForClip(clip);
       if (!asset) continue;
-      let audioLayer = oldOverlays.find((o) => o.dataset.clipId === clip.id);
+      let audioLayer = oldOverlays.find(
+        (o) => o.dataset.clipId === clip.id && o.tagName === "AUDIO",
+      );
       if (!audioLayer) {
         audioLayer = oldOverlays.find((o) => {
-          const oldClip = state.clips.find((c) => c.id === o.dataset.clipId);
+          if (o.tagName !== "AUDIO") return false;
+          const oldClip = findFlattenedClipById(o.dataset.clipId);
           return (
             oldClip &&
             oldClip.assetPath === clip.assetPath &&
@@ -4451,6 +4885,7 @@ function renderComposition() {
       }
 
       if (audioLayer) {
+        applyMediaAudioFx(audioLayer, clip);
         elements.overlayStage.append(audioLayer);
         oldOverlays.splice(oldOverlays.indexOf(audioLayer), 1);
         continue;
@@ -4461,13 +4896,7 @@ function renderComposition() {
       audio.dataset.clipId = clip.id;
       audio.src = asset.url;
       audio.preload = "auto";
-      audio.muted = Boolean(clip.muted);
-      audio.volume = clamp(
-        (clip.volume ?? 1) * clipFadeFactor(clip, state.playhead),
-        0,
-        1,
-      );
-      audio.playbackRate = Timeline.clipSpeed(clip);
+      applyMediaAudioFx(audio, clip);
       const sourceTime =
         clip.sourceIn + (state.playhead - clip.start) * Timeline.clipSpeed(clip);
       audio.addEventListener("loadedmetadata", async () => {
@@ -4515,10 +4944,15 @@ function renderComposition() {
     if (clip.id === baseClip?.id) continue;
     const asset = assetForClip(clip);
     if (!asset) continue;
-    let layer = oldOverlays.find((o) => o.dataset.clipId === clip.id);
+    let layer = oldOverlays.find(
+      (o) =>
+        o.dataset.clipId === clip.id &&
+        (o.tagName === "VIDEO" || o.tagName === "IMG"),
+    );
     if (!layer) {
       layer = oldOverlays.find((o) => {
-        const oldClip = state.clips.find((c) => c.id === o.dataset.clipId);
+        if (o.tagName !== "VIDEO" && o.tagName !== "IMG") return false;
+        const oldClip = findFlattenedClipById(o.dataset.clipId);
         return (
           oldClip &&
           oldClip.assetPath === clip.assetPath &&
@@ -4528,55 +4962,81 @@ function renderComposition() {
       if (layer) layer.dataset.clipId = clip.id;
     }
 
+    let mediaEl = layer;
     if (layer) {
       layer.style.zIndex = String(zIndex);
       applyMediaClipStyle(layer, clip);
       if (asset.type === "video") {
-        layer.muted = Boolean(clip.audioDetached || clip.muted);
-        layer.volume = clamp(clip.volume ?? 1, 0, 1);
+        applyMediaAudioFx(layer, clip);
       }
       elements.overlayStage.append(layer);
       oldOverlays.splice(oldOverlays.indexOf(layer), 1);
-      continue;
-    }
-
-    const layerNew = document.createElement(
-      asset.type === "video" ? "video" : "img",
-    );
-    layerNew.className = "composition-overlay";
-    layerNew.dataset.clipId = clip.id;
-    layerNew.style.zIndex = String(zIndex);
-    layerNew.src = asset.url;
-    applyMediaClipStyle(layerNew, clip);
-
-    if (asset.type === "video") {
-      layerNew.muted = Boolean(clip.audioDetached || clip.muted);
-      layerNew.volume = clamp(
-        (clip.volume ?? 1) * clipFadeFactor(clip, state.playhead),
-        0,
-        1,
+    } else {
+      const layerNew = document.createElement(
+        asset.type === "video" ? "video" : "img",
       );
-      layerNew.playbackRate = Timeline.clipSpeed(clip);
-      layerNew.preload = "auto";
-      const sourceTime =
-        clip.sourceIn + (state.playhead - clip.start) * Timeline.clipSpeed(clip);
-      layerNew.addEventListener("loadedmetadata", async () => {
-        layerNew.currentTime = clamp(
-          sourceTime,
-          0,
-          layerNew.duration || sourceTime,
-        );
-        if (!elements.video.paused) {
-          try {
-            await layerNew.play();
-          } catch {
-            // The base video remains authoritative if an overlay cannot autoplay.
+      layerNew.className = "composition-overlay";
+      layerNew.dataset.clipId = clip.id;
+      layerNew.style.zIndex = String(zIndex);
+      layerNew.src = asset.url;
+      applyMediaClipStyle(layerNew, clip);
+
+      if (asset.type === "video") {
+        applyMediaAudioFx(layerNew, clip);
+        layerNew.preload = "auto";
+        const sourceTime =
+          clip.sourceIn + (state.playhead - clip.start) * Timeline.clipSpeed(clip);
+        layerNew.addEventListener("loadedmetadata", async () => {
+          layerNew.currentTime = clamp(
+            sourceTime,
+            0,
+            layerNew.duration || sourceTime,
+          );
+          if (!elements.video.paused) {
+            try {
+              await layerNew.play();
+            } catch {
+              // The base video remains authoritative if an overlay cannot autoplay.
+            }
           }
-        }
-      });
+        });
+      }
+
+      elements.overlayStage.append(layerNew);
+      mediaEl = layerNew;
     }
 
-    elements.overlayStage.append(layerNew);
+    if (window.FaceBeauty?.isActive(clip.faceBeauty)) {
+      let beautyEl = oldOverlays.find(
+        (o) => o.dataset.beautyFor === clip.id && o.tagName === "CANVAS",
+      );
+      if (beautyEl) {
+        oldOverlays.splice(oldOverlays.indexOf(beautyEl), 1);
+      } else {
+        beautyEl = document.createElement("canvas");
+        beautyEl.className = "composition-overlay beauty-overlay-canvas";
+        beautyEl.dataset.beautyFor = clip.id;
+      }
+      beautyEl.style.zIndex = String(zIndex);
+      elements.overlayStage.append(beautyEl);
+      syncOverlayBeautyCanvas(mediaEl, beautyEl, clip, !state.timelinePlaying);
+      if (asset.type === "image" && !mediaEl.complete) {
+        mediaEl.addEventListener(
+          "load",
+          () => syncOverlayBeautyCanvas(mediaEl, beautyEl, clip, true),
+          { once: true },
+        );
+      }
+    }
+
+    if ((Number(clip.colorAdjustment?.vignette) || 0) > 0.1) {
+      const vigEl = document.createElement("div");
+      vigEl.className = "clip-vignette-layer";
+      vigEl.dataset.vignetteFor = clip.id;
+      vigEl.style.zIndex = String(zIndex);
+      syncClipVignetteElement(vigEl, clip);
+      elements.overlayStage.append(vigEl);
+    }
   }
 
   for (const old of oldOverlays) {
@@ -4624,17 +5084,17 @@ function syncCompositionDuringPlayback() {
         : elements.image,
       baseClip,
     );
-    syncVignetteOverlay(mediaClips);
+    syncTransitionPreview(baseClip);
+    syncVignetteOverlay(baseClip);
     syncBeautyPreview(baseClip, false);
   } else {
+    syncTransitionPreview(null);
     syncVignetteOverlay(null);
     syncBeautyPreview(null, false);
   }
 
   for (const video of overlayVideos()) {
-    const clip = state.clips.find(
-      (candidate) => candidate.id === video.dataset.clipId,
-    );
+    const clip = findFlattenedClipById(video.dataset.clipId);
     if (!clip || video.readyState < 1) continue;
     const speed = Timeline.clipSpeed(clip);
     if (video.playbackRate !== speed) video.playbackRate = speed;
@@ -4659,11 +5119,28 @@ function updateActiveMediaOverlays() {
     )
       continue;
     if (!overlay.dataset.clipId) continue;
-    const clip = state.clips.find(
-      (candidate) => candidate.id === overlay.dataset.clipId,
+    const clip = findFlattenedClipById(overlay.dataset.clipId);
+    if (!clip) continue;
+    const hasTr = Timeline.normalizeTransition(clip.transition).type !== "none";
+    if (mediaHasKeyframes(clip) || hasTr || (Number(clip.fadeIn) || 0) > 0.001 || (Number(clip.fadeOut) || 0) > 0.001) {
+      applyMediaClipStyle(overlay, clip);
+    }
+  }
+  for (const beautyEl of elements.overlayStage.querySelectorAll(
+    "canvas.beauty-overlay-canvas",
+  )) {
+    const clip = findFlattenedClipById(beautyEl.dataset.beautyFor);
+    if (!clip) continue;
+    const sourceEl = elements.overlayStage.querySelector(
+      `video[data-clip-id="${clip.id}"], img[data-clip-id="${clip.id}"]`,
     );
-    if (!clip || !mediaHasKeyframes(clip)) continue;
-    applyMediaClipStyle(overlay, clip);
+    if (sourceEl) syncOverlayBeautyCanvas(sourceEl, beautyEl, clip, false);
+  }
+  for (const vigEl of elements.overlayStage.querySelectorAll(
+    ".clip-vignette-layer",
+  )) {
+    const clip = findFlattenedClipById(vigEl.dataset.vignetteFor);
+    if (clip) syncClipVignetteElement(vigEl, clip);
   }
 }
 
@@ -4671,18 +5148,14 @@ function updateActiveBlurOverlays() {
   for (const overlay of elements.overlayStage.querySelectorAll(
     ".blur-export-safe",
   )) {
-    const clip = state.clips.find(
-      (candidate) => candidate.id === overlay.dataset.clipId,
-    );
+    const clip = findFlattenedClipById(overlay.dataset.clipId);
     if (!clip) continue;
     applyBlurExportSafeStyle(overlay, clip);
   }
   for (const overlay of elements.overlayStage.querySelectorAll(
     ".blur-overlay",
   )) {
-    const clip = state.clips.find(
-      (candidate) => candidate.id === overlay.dataset.clipId,
-    );
+    const clip = findFlattenedClipById(overlay.dataset.clipId);
     if (!clip) continue;
     applyBlurOverlayStyle(overlay, Timeline.blurEffectAt(clip, state.playhead));
   }
@@ -4693,14 +5166,13 @@ function updateActiveTextOverlays() {
   for (const overlay of elements.overlayStage.querySelectorAll(
     ".text-overlay",
   )) {
-    const clip = state.clips.find(
-      (candidate) => candidate.id === overlay.dataset.clipId,
-    );
+    const clip = findFlattenedClipById(overlay.dataset.clipId);
     if (!clip) continue;
     const position = Timeline.textPositionAt(clip, state.playhead);
     const keyframeCount = textKeyframeCount(clip);
     overlay.style.left = `${position.x}%`;
     overlay.style.top = `${position.y}%`;
+    overlay.style.transform = `translate(${-position.x}%, ${-position.y}%)`;
     overlay.style.opacity = String(clipFadeFactor(clip, state.playhead));
     overlay.classList.toggle("tracking", keyframeCount > 0);
     overlay.classList.toggle("keyframe-now", textHasKeyframeAtPlayhead(clip));
@@ -6271,6 +6743,8 @@ function toggleTimelinePlayback() {
     if (elements.fullscreenPlay) elements.fullscreenPlay.textContent = "❚❚";
 
     const media = playbackElement();
+    resumePreviewAudioContext();
+    applyAudioPreviewLevels();
     if (media) media.play().catch(console.error);
     playOverlayVideos();
 

@@ -421,6 +421,8 @@
       const compSourceIn = finiteNumber(clip.sourceIn, 0);
       const compMuted = Boolean(clip.muted);
       const compVolume = clampNumber(clip.volume ?? 1, 0, 2);
+      const compFadeIn = clampNumber(clip.fadeIn ?? 0, 0, 3);
+      const compFadeOut = clampNumber(clip.fadeOut ?? 0, 0, 3);
       const expanded = flattenClips(clip.clips || [], depth + 1);
       for (const child of expanded) {
         const shiftedStart = roundTime(compStart + child.start - compSourceIn);
@@ -435,13 +437,27 @@
         const nextSourceIn = roundTime(child.sourceIn + leftTrim * speed);
         const nextSourceOut = roundTime(child.sourceOut - rightTrim * speed);
         if (nextSourceOut <= nextSourceIn + 0.01) continue;
+        const finalStart = roundTime(Math.max(compStart, shiftedStart));
+        const finalEnd = roundTime(Math.min(compEnd, shiftedEnd));
+        const childFadeIn = Number(child.fadeIn) || 0;
+        const childFadeOut = Number(child.fadeOut) || 0;
+        const nextFadeIn =
+          compFadeIn > 0.001 && finalStart <= compStart + 0.05
+            ? Math.max(childFadeIn, compFadeIn)
+            : childFadeIn;
+        const nextFadeOut =
+          compFadeOut > 0.001 && finalEnd >= compEnd - 0.05
+            ? Math.max(childFadeOut, compFadeOut)
+            : childFadeOut;
         result.push({
           ...child,
-          start: roundTime(Math.max(compStart, shiftedStart)),
+          start: finalStart,
           sourceIn: nextSourceIn,
           sourceOut: nextSourceOut,
           muted: compMuted || Boolean(child.muted),
           volume: roundTime(clampNumber((child.volume ?? 1) * compVolume, 0, 2)),
+          fadeIn: roundTime(nextFadeIn),
+          fadeOut: roundTime(nextFadeOut),
         });
       }
     }
