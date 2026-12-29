@@ -157,6 +157,151 @@
     return result;
   }
 
+  function hasColorToneOrMatrix(adjustment) {
+    const color = normalizeColorAdjustment(adjustment);
+    return (
+      Math.abs(color.exposure || 0) > 0.001 ||
+      Math.abs(color.brightness) > 0.001 ||
+      Math.abs(color.contrast - 100) > 0.001 ||
+      Math.abs(color.highlights || 0) > 0.001 ||
+      Math.abs(color.shadows || 0) > 0.001 ||
+      Math.abs(color.saturation - 100) > 0.001 ||
+      Math.abs(color.vibrance || 0) > 0.001 ||
+      Math.abs(color.warmth) > 0.001
+    );
+  }
+
+  function hasColorAdjustment(adjustment) {
+    const color = normalizeColorAdjustment(adjustment);
+    return (
+      hasColorToneOrMatrix(color) ||
+      (color.sharpen || 0) > 0.001 ||
+      (color.vignette || 0) > 0.001
+    );
+  }
+
+  function evalChannelTone(value, channel, color) {
+    let x = Math.min(1, Math.max(0, value));
+    const exposure = color.exposure || 0;
+    if (Math.abs(exposure) > 0.001) {
+      x = Math.min(1, Math.max(0, x * Math.pow(2, exposure / 80)));
+    }
+    const brightness = color.brightness || 0;
+    if (Math.abs(brightness) > 0.001) {
+      const b = brightness / 100;
+      const gamma = Math.pow(2, -b * 0.55);
+      x = Math.min(1, Math.max(0, Math.pow(x, gamma) * (1 + b * 0.25)));
+    }
+    const shadows = color.shadows || 0;
+    if (Math.abs(shadows) > 0.001) {
+      const sh = shadows / 100;
+      const wSh = (1 - x) * (1 - x) * Math.min(1, x * 6);
+      x = Math.min(1, Math.max(0, x + sh * 0.28 * wSh));
+    }
+    const highlights = color.highlights || 0;
+    if (Math.abs(highlights) > 0.001) {
+      const hi = highlights / 100;
+      const wHi = x * x * (1 - x * 0.15);
+      x = Math.min(1, Math.max(0, x + hi * 0.28 * wHi));
+    }
+    const contrast = color.contrast ?? 100;
+    if (Math.abs(contrast - 100) > 0.001) {
+      x = Math.min(1, Math.max(0, (x - 0.5) * (contrast / 100) + 0.5));
+    }
+    const warmth = color.warmth || 0;
+    if (Math.abs(warmth) > 0.001) {
+      const w = warmth / 100;
+      const gain = channel === 0 ? 1 + w * 0.18 : channel === 1 ? 1 + w * 0.03 : 1 - w * 0.18;
+      x = Math.min(1, Math.max(0, x * gain));
+    }
+    return x;
+  }
+
+  function colorChannelTable(adjustment, channel, steps = 65) {
+    const color = normalizeColorAdjustment(adjustment);
+    const out = new Array(steps);
+    const denom = Math.max(1, steps - 1);
+    for (let i = 0; i < steps; i += 1) {
+      out[i] = evalChannelTone(i / denom, channel, color);
+    }
+    return out;
+  }
+
+  function colorSaturationMatrix(adjustment) {
+    const color = normalizeColorAdjustment(adjustment);
+    const sat = (color.saturation ?? 100) / 100;
+    const vib = (color.vibrance || 0) / 100;
+    if (Math.abs(sat - 1) <= 0.001 && Math.abs(vib) <= 0.001) {
+      return null;
+    }
+    const Lr = 0.2126;
+    const Lg = 0.7152;
+    const Lb = 0.0722;
+    // Skin-safe vibrance: boosts green & blue chroma more than red/skin tones
+    const sr = Math.max(0, sat + vib * 0.35);
+    const sg = Math.max(0, sat + vib * 0.65);
+    const sb = Math.max(0, sat + vib * 0.65);
+    return [
+      Lr + (1 - Lr) * sr, Lg * (1 - sr), Lb * (1 - sr),
+      Lr * (1 - sg), Lg + (1 - Lg) * sg, Lb * (1 - sg),
+      Lr * (1 - sb), Lg * (1 - sb), Lb + (1 - Lb) * sb,
+    ];
+  }
+
+  function evalColorRgb(r, g, b, adjustment) {
+    const color = normalizeColorAdjustment(adjustment);
+    let tr = evalChannelTone(r, 0, color);
+    let tg = evalChannelTone(g, 1, color);
+    let tb = evalChannelTone(b, 2, color);
+    const m = colorSaturationMatrix(color);
+    if (m) {
+      const nr = m[0] * tr + m[1] * tg + m[2] * tb;
+      const ng = m[3] * tr + m[4] * tg + m[5] * tb;
+      const nb = m[6] * tr + m[7] * tg + m[8] * tb;
+      tr = Math.min(1, Math.max(0, nr));
+      tg = Math.min(1, Math.max(0, ng));
+      tb = Math.min(1, Math.max(0, nb));
+    }
+    return [tr, tg, tb];
+  }
+
+  function buildColorCubeLut(adjustment, size = 17) {
+    const color = normalizeColorAdjustment(adjustment);
+    const m = colorSaturationMatrix(color);
+    const rTab = new Array(size);
+    const gTab = new Array(size);
+    const bTab = new Array(size);
+    const denom = Math.max(1, size - 1);
+    for (let i = 0; i < size; i += 1) {
+      const v = i / denom;
+      rTab[i] = evalChannelTone(v, 0, color);
+      gTab[i] = evalChannelTone(v, 1, color);
+      bTab[i] = evalChannelTone(v, 2, color);
+    }
+    const lines = [`LUT_3D_SIZE ${size}`];
+    for (let bi = 0; bi < size; bi += 1) {
+      const tb0 = bTab[bi];
+      for (let gi = 0; gi < size; gi += 1) {
+        const tg0 = gTab[gi];
+        for (let ri = 0; ri < size; ri += 1) {
+          let tr = rTab[ri];
+          let tg = tg0;
+          let tb = tb0;
+          if (m) {
+            const nr = m[0] * tr + m[1] * tg + m[2] * tb;
+            const ng = m[3] * tr + m[4] * tg + m[5] * tb;
+            const nb = m[6] * tr + m[7] * tg + m[8] * tb;
+            tr = Math.min(1, Math.max(0, nr));
+            tg = Math.min(1, Math.max(0, ng));
+            tb = Math.min(1, Math.max(0, nb));
+          }
+          lines.push(`${tr.toFixed(6)} ${tg.toFixed(6)} ${tb.toFixed(6)}`);
+        }
+      }
+    }
+    return `${lines.join("\n")}\n`;
+  }
+
   function normalizeMask(mask) {
     const shape = ["rect", "ellipse", "polygon"].includes(mask?.shape)
       ? mask.shape
@@ -1087,17 +1232,27 @@
     });
   }
 
-  function updateClipColorAdjustment(clips, clipId, changes) {
-    return updateClip(clips, clipId, (clip) => {
+  function updateClipColorAdjustment(clips, clipId, changes, options = {}) {
+    const replace = Boolean(options?.replace);
+    const applyToClip = (clip) => {
       if (["text", "blur", "audio"].includes(clip.type)) return clip;
+      if (clip.type === "compound") {
+        return {
+          ...clip,
+          clips: Array.isArray(clip.clips) ? clip.clips.map(applyToClip) : [],
+        };
+      }
       return {
         ...clip,
-        colorAdjustment: normalizeColorAdjustment({
-          ...normalizeColorAdjustment(clip.colorAdjustment),
-          ...changes,
-        }),
+        colorAdjustment: replace
+          ? normalizeColorAdjustment(changes)
+          : normalizeColorAdjustment({
+              ...normalizeColorAdjustment(clip.colorAdjustment),
+              ...changes,
+            }),
       };
-    });
+    };
+    return updateClip(clips, clipId, applyToClip);
   }
 
   function updateBlurClip(clips, clipId, changes) {
@@ -1310,6 +1465,12 @@
     findClipsAt,
     moveClip,
     normalizeColorAdjustment,
+    hasColorAdjustment,
+    hasColorToneOrMatrix,
+    colorChannelTable,
+    colorSaturationMatrix,
+    evalColorRgb,
+    buildColorCubeLut,
     normalizeMask,
     normalizeAudioEq,
     normalizeFaceBeauty,

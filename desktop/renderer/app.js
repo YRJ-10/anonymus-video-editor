@@ -193,6 +193,7 @@ const elements = {
   image: document.querySelector("#image-preview"),
   beautyCanvas: document.querySelector("#beauty-canvas"),
   vignetteOverlay: document.querySelector("#vignette-overlay"),
+  colorFilterDefs: document.querySelector("#color-filter-defs"),
   play: document.querySelector("#play-toggle"),
   seek: document.querySelector("#seek"),
   currentTime: document.querySelector("#current-time"),
@@ -355,6 +356,18 @@ function selectedMediaClips() {
   return selectedClipsList().filter((clip) =>
     ["video", "image"].includes(clip.type),
   );
+}
+
+function selectedColorTargetClips() {
+  return selectedClipsList().filter((clip) => {
+    if (["video", "image"].includes(clip.type)) return true;
+    if (clip.type === "compound") {
+      return Timeline.flattenClips([clip]).some((c) =>
+        ["video", "image"].includes(c.type),
+      );
+    }
+    return false;
+  });
 }
 
 function selectedFxClips() {
@@ -1299,40 +1312,113 @@ function mediaFramePercent(clip) {
   return { width: (100 * assetRatio) / canvasRatio, height: 100 };
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const colorFilterCache = new Map();
+let colorFilterCounter = 0;
+
+function ensureColorSvgFilter(color) {
+  const key = JSON.stringify({
+    e: color.exposure || 0,
+    b: color.brightness,
+    c: color.contrast,
+    h: color.highlights || 0,
+    sh: color.shadows || 0,
+    s: color.saturation,
+    v: color.vibrance || 0,
+    w: color.warmth,
+    sp: color.sharpen || 0,
+  });
+  const cachedId = colorFilterCache.get(key);
+  if (cachedId) return cachedId;
+
+  const defs = elements.colorFilterDefs;
+  if (!defs) return null;
+
+  if (colorFilterCache.size >= 64) {
+    const oldestKey = colorFilterCache.keys().next().value;
+    const oldestId = colorFilterCache.get(oldestKey);
+    colorFilterCache.delete(oldestKey);
+    const oldEl = defs.querySelector(`#${oldestId}`);
+    if (oldEl) oldEl.remove();
+  }
+
+  colorFilterCounter += 1;
+  const filterId = `anon-color-${colorFilterCounter}`;
+  const filter = document.createElementNS(SVG_NS, "filter");
+  filter.setAttribute("id", filterId);
+  filter.setAttribute("color-interpolation-filters", "sRGB");
+  filter.setAttribute("x", "0%");
+  filter.setAttribute("y", "0%");
+  filter.setAttribute("width", "100%");
+  filter.setAttribute("height", "100%");
+
+  const hasTone =
+    Math.abs(color.exposure || 0) > 0.001 ||
+    Math.abs(color.brightness) > 0.001 ||
+    Math.abs(color.contrast - 100) > 0.001 ||
+    Math.abs(color.highlights || 0) > 0.001 ||
+    Math.abs(color.shadows || 0) > 0.001 ||
+    Math.abs(color.warmth) > 0.001;
+
+  if (hasTone) {
+    const ct = document.createElementNS(SVG_NS, "feComponentTransfer");
+    const tags = ["feFuncR", "feFuncG", "feFuncB"];
+    for (let ch = 0; ch < 3; ch += 1) {
+      const fn = document.createElementNS(SVG_NS, tags[ch]);
+      fn.setAttribute("type", "table");
+      const values = Timeline.colorChannelTable(color, ch, 65)
+        .map((v) => v.toFixed(5))
+        .join(" ");
+      fn.setAttribute("tableValues", values);
+      ct.append(fn);
+    }
+    filter.append(ct);
+  }
+
+  const m = Timeline.colorSaturationMatrix(color);
+  if (m) {
+    const cm = document.createElementNS(SVG_NS, "feColorMatrix");
+    cm.setAttribute("type", "matrix");
+    cm.setAttribute(
+      "values",
+      `${m[0].toFixed(5)} ${m[1].toFixed(5)} ${m[2].toFixed(5)} 0 0 ` +
+        `${m[3].toFixed(5)} ${m[4].toFixed(5)} ${m[5].toFixed(5)} 0 0 ` +
+        `${m[6].toFixed(5)} ${m[7].toFixed(5)} ${m[8].toFixed(5)} 0 0 ` +
+        "0 0 0 1 0",
+    );
+    filter.append(cm);
+  }
+
+  const sharpen = color.sharpen || 0;
+  if (sharpen > 0.001) {
+    const k = (sharpen / 100) * 0.45;
+    const center = 1 + 4 * k;
+    const conv = document.createElementNS(SVG_NS, "feConvolveMatrix");
+    conv.setAttribute("order", "3");
+    conv.setAttribute("preserveAlpha", "true");
+    conv.setAttribute("edgeMode", "duplicate");
+    conv.setAttribute(
+      "kernelMatrix",
+      `0 ${(-k).toFixed(4)} 0 ${(-k).toFixed(4)} ${center.toFixed(4)} ${(-k).toFixed(4)} 0 ${(-k).toFixed(4)} 0`,
+    );
+    filter.append(conv);
+  }
+
+  defs.append(filter);
+  colorFilterCache.set(key, filterId);
+  return filterId;
+}
+
 function colorCssFilter(clip) {
   const color = Timeline.normalizeColorAdjustment(clip?.colorAdjustment);
-  const exposure = color.exposure || 0;
-  const highlights = color.highlights || 0;
-  const shadows = color.shadows || 0;
-  const vibrance = color.vibrance || 0;
   if (
-    Math.abs(color.brightness) <= 0.001 &&
-    Math.abs(color.contrast - 100) <= 0.001 &&
-    Math.abs(color.saturation - 100) <= 0.001 &&
-    Math.abs(color.warmth) <= 0.001 &&
-    Math.abs(exposure) <= 0.001 &&
-    Math.abs(highlights) <= 0.001 &&
-    Math.abs(shadows) <= 0.001 &&
-    Math.abs(vibrance) <= 0.001
+    !Timeline.hasColorToneOrMatrix(color) &&
+    (color.sharpen || 0) <= 0.001
   ) {
     return "none";
   }
-  const brightness = Math.max(
-    0,
-    100 + color.brightness + exposure * 0.8 + shadows * 0.25 + highlights * 0.25,
-  );
-  const contrast = Math.max(
-    0,
-    color.contrast + (highlights - shadows) * 0.25,
-  );
-  const saturation = Math.max(0, color.saturation + vibrance * 0.65);
-  const warmth = color.warmth / 100;
-  const sepia = Math.max(0, warmth) * 0.32;
-  const hue = warmth < 0 ? Math.abs(warmth) * 10 : -warmth * 8;
-  return (
-    `brightness(${brightness}%) contrast(${contrast}%) ` +
-    `saturate(${saturation}%) sepia(${sepia}) hue-rotate(${hue}deg)`
-  );
+  const filterId = ensureColorSvgFilter(color);
+  return filterId ? `url(#${filterId})` : "none";
 }
 
 function maskCssUrl(clip) {
@@ -1373,8 +1459,19 @@ function maskCssUrl(clip) {
   return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
 }
 
-function syncVignetteOverlay(baseClip) {
-  const vig = Number(baseClip?.colorAdjustment?.vignette) || 0;
+function syncVignetteOverlay(clipsOrClip) {
+  let vig = 0;
+  if (Array.isArray(clipsOrClip)) {
+    for (let i = clipsOrClip.length - 1; i >= 0; i -= 1) {
+      const v = Number(clipsOrClip[i]?.colorAdjustment?.vignette) || 0;
+      if (v > 0.1) {
+        vig = v;
+        break;
+      }
+    }
+  } else {
+    vig = Number(clipsOrClip?.colorAdjustment?.vignette) || 0;
+  }
   if (vig > 0.1) {
     const strength = Math.min(0.85, (vig / 100) * 0.78);
     const inner = Math.max(25, 62 - (vig / 100) * 28);
@@ -1694,12 +1791,14 @@ function updateTransformControls() {
     state.playhead >= clip.start &&
     state.playhead < Timeline.clipEnd(clip);
   const batchMediaEnabled = mediaList.length > 0 && state.timelinePreview;
+  const colorTargetsEnabled =
+    selectedColorTargetClips().length > 0 && state.timelinePreview;
   elements.transformFit.disabled = !batchMediaEnabled;
   elements.transformFill.disabled = !batchMediaEnabled;
   elements.transformCrop.disabled = !singleAtPlayhead;
   elements.transformMask.disabled = !singleAtPlayhead;
   elements.transformBeauty.disabled = !batchMediaEnabled;
-  elements.transformColor.disabled = !batchMediaEnabled;
+  elements.transformColor.disabled = !colorTargetsEnabled;
   elements.transformReset.disabled = !batchMediaEnabled;
   elements.transformMask.classList.toggle(
     "active",
@@ -4183,7 +4282,7 @@ function renderComposition() {
         asset.type === "video" ? elements.video : elements.image,
         baseClip,
       );
-      syncVignetteOverlay(baseClip);
+      syncVignetteOverlay(mediaClips);
       syncBeautyPreview(baseClip, !state.timelinePlaying);
       if (asset.type === "video") {
         elements.video.muted = Boolean(
@@ -4525,7 +4624,7 @@ function syncCompositionDuringPlayback() {
         : elements.image,
       baseClip,
     );
-    syncVignetteOverlay(baseClip);
+    syncVignetteOverlay(mediaClips);
     syncBeautyPreview(baseClip, false);
   } else {
     syncVignetteOverlay(null);
@@ -5190,25 +5289,38 @@ function updateColorDialogLabels() {
 }
 
 function previewColor() {
-  const clips = selectedMediaClips();
+  const clips = selectedColorTargetClips();
   if (clips.length === 0) return;
   updateColorDialogLabels();
   const vals = colorValues();
   for (const clip of clips) {
-    state.clips = Timeline.updateClipColorAdjustment(state.clips, clip.id, vals);
+    state.clips = Timeline.updateClipColorAdjustment(state.clips, clip.id, vals, {
+      replace: true,
+    });
   }
   renderComposition();
 }
 
 function openColorDialog() {
-  const clips = selectedMediaClips();
+  const clips = selectedColorTargetClips();
   if (clips.length === 0) return;
-  const primary = selectedMediaClip() || clips[0];
-  const color = Timeline.normalizeColorAdjustment(primary.colorAdjustment);
+  const primaryCandidate = selectedMediaClip() || clips[0];
+  const primaryVisual =
+    primaryCandidate.type === "compound"
+      ? Timeline.flattenClips([primaryCandidate]).find((c) =>
+          ["video", "image"].includes(c.type),
+        ) || primaryCandidate
+      : primaryCandidate;
+  const color = Timeline.normalizeColorAdjustment(primaryVisual.colorAdjustment);
   state.colorOriginal = new Map(
     clips.map((c) => [
       c.id,
-      structuredClone(Timeline.normalizeColorAdjustment(c.colorAdjustment)),
+      c.type === "compound"
+        ? { type: "compound", clips: structuredClone(c.clips || []) }
+        : {
+            type: "media",
+            color: structuredClone(Timeline.normalizeColorAdjustment(c.colorAdjustment)),
+          },
     ]),
   );
   elements.colorExposure.value = String(color.exposure || 0);
@@ -5228,7 +5340,18 @@ function openColorDialog() {
 function cancelColorDialog() {
   if (state.colorOriginal instanceof Map) {
     for (const [clipId, orig] of state.colorOriginal.entries()) {
-      state.clips = Timeline.updateClipColorAdjustment(state.clips, clipId, orig);
+      if (orig?.type === "compound") {
+        state.clips = state.clips.map((c) =>
+          c.id === clipId ? { ...c, clips: structuredClone(orig.clips) } : c,
+        );
+      } else {
+        state.clips = Timeline.updateClipColorAdjustment(
+          state.clips,
+          clipId,
+          orig?.color ?? orig,
+          { replace: true },
+        );
+      }
     }
     renderComposition();
   }
@@ -5251,7 +5374,7 @@ function resetColorDialog() {
 }
 
 function applyColorDialog() {
-  const count = selectedMediaClips().length;
+  const count = selectedColorTargetClips().length;
   previewColor();
   state.colorOriginal = null;
   elements.colorDialog.close();
@@ -6674,6 +6797,7 @@ function openTimelineClipContextMenu(event, clipId) {
     });
   }
 
+  const colorTargets = selectedColorTargetClips();
   if (mediaList.length > 0) {
     items.push(
       {
@@ -6681,7 +6805,10 @@ function openTimelineClipContextMenu(event, clipId) {
         action: openTransitionDialog,
       },
       {
-        label: multi ? `Color Adjustment (${mediaList.length})` : "Color Adjustment",
+        label:
+          colorTargets.length > 1
+            ? `Color Adjustment (${colorTargets.length})`
+            : "Color Adjustment",
         action: openColorDialog,
       },
       {
@@ -6689,6 +6816,17 @@ function openTimelineClipContextMenu(event, clipId) {
         action: openBeautyDialog,
       },
     );
+  } else if (colorTargets.length > 0) {
+    items.push({
+      label:
+        colorTargets.length > 1
+          ? `Color Adjustment (${colorTargets.length})`
+          : "Color Adjustment",
+      action: openColorDialog,
+    });
+  }
+
+  if (mediaList.length > 0) {
     if (!multi) {
       items.push(
         {

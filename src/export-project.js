@@ -10,7 +10,9 @@ const { verifyFile } = require("./verify");
 const { removeMoovMetadataBoxes } = require("./mp4");
 const {
   blurEffectAt,
+  buildColorCubeLut,
   flattenClips,
+  hasColorToneOrMatrix,
   normalizeAudioEq,
   normalizeBlurEffect,
   normalizeBlurKeyframes,
@@ -316,49 +318,33 @@ function textFadeAlphaExpression(clip) {
   return inExpr ? `${inExpr}${outExpr})` : outExpr;
 }
 
-function colorAdjustmentFilter(clip) {
+function colorAdjustmentFilter(clip, lutContext, pixelFmt = "rgb24") {
   const color = normalizeColorAdjustment(clip.colorAdjustment);
   const filters = [];
-  if (Math.abs(color.exposure || 0) > 0.001) {
-    const exp = filterNumber((color.exposure || 0) / 50);
-    filters.push(`exposure=exposure=${exp}`);
-  }
-  if (
-    Math.abs(color.brightness) > 0.001 ||
-    Math.abs(color.contrast - 100) > 0.001 ||
-    Math.abs(color.saturation - 100) > 0.001
-  ) {
-    const brightness = filterNumber(color.brightness / 200);
-    const contrast = filterNumber(color.contrast / 100);
-    const saturation = filterNumber(color.saturation / 100);
-    filters.push(`eq=brightness=${brightness}:contrast=${contrast}:saturation=${saturation}`);
-  }
-  const warmth = (color.warmth || 0) / 250;
-  const highlights = (color.highlights || 0) / 250;
-  const shadows = (color.shadows || 0) / 250;
-  if (
-    Math.abs(warmth) > 0.001 ||
-    Math.abs(highlights) > 0.001 ||
-    Math.abs(shadows) > 0.001
-  ) {
-    const rs = filterNumber(Math.max(-1, Math.min(1, warmth + shadows)));
-    const gs = filterNumber(Math.max(-1, Math.min(1, shadows)));
-    const bs = filterNumber(Math.max(-1, Math.min(1, -warmth + shadows)));
-    const rm = filterNumber(Math.max(-1, Math.min(1, warmth)));
-    const bm = filterNumber(Math.max(-1, Math.min(1, -warmth)));
-    const rh = filterNumber(Math.max(-1, Math.min(1, warmth + highlights)));
-    const gh = filterNumber(Math.max(-1, Math.min(1, highlights)));
-    const bh = filterNumber(Math.max(-1, Math.min(1, -warmth + highlights)));
+  if (hasColorToneOrMatrix(color)) {
+    const key = JSON.stringify({
+      e: color.exposure || 0,
+      b: color.brightness,
+      c: color.contrast,
+      h: color.highlights || 0,
+      sh: color.shadows || 0,
+      s: color.saturation,
+      v: color.vibrance || 0,
+      w: color.warmth,
+    });
+    let lutPath = lutContext.cache.get(key);
+    if (!lutPath) {
+      const idx = lutContext.cache.size;
+      lutPath = path.join(lutContext.directory, `color-${idx}.cube`);
+      fs.writeFileSync(lutPath, buildColorCubeLut(color, 33), "utf8");
+      lutContext.cache.set(key, lutPath);
+    }
     filters.push(
-      `colorbalance=rs=${rs}:gs=${gs}:bs=${bs}:rm=${rm}:bm=${bm}:rh=${rh}:gh=${gh}:bh=${bh}`,
+      `format=${pixelFmt},lut3d=file='${escapeFilterPath(lutPath)}':interp=tetrahedral`,
     );
   }
-  if (Math.abs(color.vibrance || 0) > 0.001) {
-    const vib = filterNumber((color.vibrance || 0) / 100);
-    filters.push(`vibrance=intensity=${vib}`);
-  }
   if ((color.sharpen || 0) > 0.001) {
-    const amt = filterNumber(((color.sharpen || 0) / 100) * 2.5);
+    const amt = filterNumber(((color.sharpen || 0) / 100) * 1.8);
     filters.push(`unsharp=5:5:${amt}:5:5:0`);
   }
   if ((color.vignette || 0) > 0.001) {
@@ -782,6 +768,10 @@ async function buildExportPlan(
   });
 
   fs.mkdirSync(temporaryPaths.supportDirectory, { recursive: true });
+  const lutContext = {
+    directory: temporaryPaths.supportDirectory,
+    cache: new Map(),
+  };
   const inputArgs = [];
   const canvasPixelPipeline = needsRgbCanvas
     ? "format=rgb24"
@@ -905,7 +895,13 @@ async function buildExportPlan(
         ? "0"
         : `(${filterNumber(transform.crop.top - transform.crop.bottom)})*` +
           `h/${filterNumber(verticalFactor)}/2`;
-    const colorFilter = colorAdjustmentFilter(clip);
+    const colorNeedsAlpha =
+      asset.type === "image" || Boolean(mask) || isAnimatedTransform;
+    const colorFilter = colorAdjustmentFilter(
+      clip,
+      lutContext,
+      colorNeedsAlpha ? "rgba" : "rgb24",
+    );
     const fIn = Math.min(clipLength / 2, Math.max(0, Number(clip.fadeIn) || 0));
     const fOut = Math.min(clipLength / 2, Math.max(0, Number(clip.fadeOut) || 0));
     const hasFade = fIn > 0.001 || fOut > 0.001;
@@ -1077,7 +1073,9 @@ async function buildExportPlan(
     } else {
       const targetWidth = Math.max(2, Math.trunc((canvas.width * firstScale) / 2) * 2);
       const targetHeight = Math.max(2, Math.trunc((canvas.height * firstScale) / 2) * 2);
-      const scaleFlags = needsRgbCanvas
+      const clipUsesRgb =
+        needsRgbCanvas || Boolean(colorFilter) || asset.type === "image" || hasFade || Boolean(mask);
+      const scaleFlags = clipUsesRgb
         ? "in_color_matrix=auto:flags=lanczos+accurate_rnd+full_chroma_int"
         : "in_color_matrix=auto:out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd";
       const scaleAndFrame =
@@ -1111,6 +1109,11 @@ async function buildExportPlan(
       if (asset.type === "image" || hasFade || mask) layerFilters.push("format=rgba");
       else if (needsRgbCanvas) layerFilters.push("format=rgb24");
       else {
+        if (colorFilter) {
+          layerFilters.push(
+            "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
+          );
+        }
         layerFilters.push(
           "format=yuv420p",
           "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
